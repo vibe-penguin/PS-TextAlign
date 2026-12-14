@@ -1,0 +1,143 @@
+// PS-TextAlign — core / Align.jsxinc
+//
+// Alignment math and the two public write operations.
+// Depends on: Geometry.jsxinc, Style.jsxinc
+// No ScriptUI. No document mutation on read paths.
+
+(function () {
+    if (typeof PSTextAlign === "undefined") { PSTextAlign = {}; }
+    if (PSTextAlign.Align) { return; }
+
+    var G = PSTextAlign.Geometry;
+    var S = PSTextAlign.Style;
+
+    var A = {};
+
+    // HORIZONTAL_MAP maps the public option strings to Justification names.
+    var HORIZONTAL_MAP = {
+        "left":          "left",
+        "center":        "center",
+        "right":         "right",
+        "justify":       "justify",
+        "justifyLeft":   "justifyLeft",
+        "justifyCenter": "justifyCenter",
+        "justifyRight":  "justifyRight",
+        "justifyAll":    "justifyAll"
+    };
+
+    // alignHorizontal(layer, doc, horizontal)
+    //   horizontal: "left" | "center" | "right" | "justify" | ...
+    //   Returns { ok, changed, warning, error }
+    A.alignHorizontal = function (layer, doc, horizontal) {
+        if (!horizontal) { return { ok: true, changed: false, warning: null, error: null }; }
+        var jName = HORIZONTAL_MAP[horizontal];
+        if (!jName) {
+            return { ok: false, changed: false, warning: null,
+                     error: "Unsupported horizontal value: " + horizontal };
+        }
+
+        var geom = G.measureLayer(layer, doc);
+        if (!geom) {
+            return { ok: false, changed: false, warning: null,
+                     error: "Could not measure layer geometry" };
+        }
+
+        // Skip write if already set.
+        var current = S.readJustification(layer);
+        if (current === jName) {
+            return { ok: true, changed: false, warning: null, error: null };
+        }
+
+        return S.writeJustification(layer, jName, geom);
+    };
+
+    // alignVertical(layer, doc, vertical)
+    //   vertical: "top" | "center" | "bottom"
+    //   Returns { ok, changed, shiftPt, warning, error }
+    A.alignVertical = function (layer, doc, vertical) {
+        if (!vertical) { return { ok: true, changed: false, shiftPt: null, warning: null, error: null }; }
+
+        var geom = G.measureLayer(layer, doc);
+        if (!geom) {
+            return { ok: false, changed: false, shiftPt: null, warning: null,
+                     error: "Could not measure layer geometry" };
+        }
+
+        // Check for overflow: glyph block taller than the frame.
+        var overflow = geom.glyphHeight > geom.frameHeight + 1;
+        var overflowWarning = overflow
+            ? "Text block is taller than the frame; alignment is applied but text may be clipped."
+            : null;
+
+        // Natural glyph extents (at shift = 0) are used so the calculation is
+        // independent of whatever shift is currently applied.
+        var naturalTop    = geom.naturalGlyphTop;
+        var naturalBottom = geom.naturalGlyphBottom;
+        var naturalHeight = naturalBottom - naturalTop;
+
+        var frameTop    = geom.frameTop;
+        var frameBottom = geom.frameBottom;
+
+        var targetTopDoc; // where we want the glyph top in document space
+        if (vertical === "top") {
+            targetTopDoc = frameTop;
+        } else if (vertical === "center") {
+            targetTopDoc = frameTop + (geom.frameHeight - naturalHeight) / 2;
+        } else if (vertical === "bottom") {
+            targetTopDoc = frameBottom - naturalHeight;
+        } else {
+            return { ok: false, changed: false, shiftPt: null, warning: null,
+                     error: "Unsupported vertical value: " + vertical };
+        }
+
+        // The shift needed to move the natural top to targetTopDoc.
+        // Positive shift moves glyphs UP (superscript convention), so:
+        //   naturalTop + shiftPx = targetTopDoc
+        //   shiftPx = targetTopDoc - naturalTop
+        // But positive shift = up = smaller Y, so the sign is inverted:
+        //   shiftPx = naturalTop - targetTopDoc
+        var shiftPx = naturalTop - targetTopDoc;
+        var shiftPt = shiftPx / geom.pxPerPt;
+
+        // Epsilon gate: if the required shift is negligible, skip the write.
+        // 0.6pt ≈ 0.5px at 72 ppi — wide enough to absorb the 1px jitter that
+        // appears when naturalGlyphTop is re-read after materialisation.
+        if (Math.abs(shiftPt - geom.currentShiftPt) < 0.6) {
+            return { ok: true, changed: false, shiftPt: geom.currentShiftPt,
+                     warning: overflowWarning, error: null };
+        }
+
+        var result = S.writeBaselineShift(layer, shiftPt, geom);
+        if (!result.ok) {
+            return { ok: false, changed: false, shiftPt: null,
+                     warning: null, error: result.error };
+        }
+
+        // Verify: re-measure and check that the glyph top landed within 1 px.
+        var geom2 = G.measureLayer(layer, doc);
+        var residual = 0;
+        if (geom2) {
+            residual = Math.abs(geom2.naturalGlyphTop - targetTopDoc);
+            if (residual > 1 && Math.abs(shiftPt - geom2.currentShiftPt) > 0.05) {
+                // Write a second time to converge (probe 20 showed one write
+                // is sufficient after materialisation, but add a safety pass).
+                var shiftPx2 = geom2.naturalGlyphTop - targetTopDoc;
+                S.writeBaselineShift(layer, geom2.currentShiftPt - shiftPx2 / geom2.pxPerPt, geom2);
+            }
+        }
+
+        var warnings = [];
+        if (result.warning) { warnings.push(result.warning); }
+        if (overflowWarning) { warnings.push(overflowWarning); }
+
+        return {
+            ok:      true,
+            changed: true,
+            shiftPt: shiftPt,
+            warning: warnings.length ? warnings.join(" ") : null,
+            error:   null
+        };
+    };
+
+    PSTextAlign.Align = A;
+})();

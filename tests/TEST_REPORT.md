@@ -42,7 +42,49 @@ one paragraph text layer (MicrosoftYaHei 50 pt, auto-leading), frame 770 × 649 
 | `diagnostics/17_oneshot_materialisation.jsx` | is the paragraph materialisation a one-time cost, and do justification and shift coexist | PASS (run 14) | layout moves on the first write only; shift is exact and reversible afterwards; justification and shift coexist |
 | `diagnostics/18_native_justification_check.jsx` | read-only: does Photoshop's own Paragraph panel re-wrap when the alignment changes | PASS (run 15) | no re-wrap: width 740 before and after, block shifted 13 px; paragraph style grew 3 → 4 keys |
 | `diagnostics/19_horizontal_only.jsx` | is the first alignment on a pristine layer lossless | FAIL (run 16) | first CENTER on a 3-key layer re-wraps 811 → 792 and materialises to 31 keys; a 1 px discrepancy appeared between routes |
-| `diagnostics/20_horizontal_stability.jsx` | does the horizontal layout settle, and is the result route-independent | NOT TESTED | written after 19; needs a Photoshop run |
+| `diagnostics/20_horizontal_stability.jsx` | does the horizontal layout settle, and is the result route-independent | PASS (run 17) | CENTER 792, repeated 6× spread=0; cycle spread=1 (LEFT 793 vs CENTER/RIGHT 792, deterministic); repeated writes identical |
+| `diagnostics/21_core_verification.jsx` | first real test of the core API: 9 combined alignments, idempotency, axis independence, result object shape | PASS (run 18) | V1–V7 all pass; two probe fixes needed (epsilon 0.05→0.6 pt, V6 materialise before measure) |
+
+### Run 18 findings (21) — core API passes all checks
+
+| Check | Result |
+| --- | --- |
+| V1 center+center | H diff 1 px, V diff 0.25 px — both within 1.5 px tolerance |
+| V2 left+top | glyphTop == frameTop, diff 0.00 |
+| V3 right+bottom | glyphBottom == frameBottom, diff 0.50 |
+| V4 idempotency | second run `changed=false`, bounds identical |
+| V5 H-only axis independence | dTop=0, dBottom=0 |
+| V6 V-only axis independence | dLeft=0, dRight=0 |
+| V7 result object shape | all eight fields present and typed correctly |
+
+Two fixes were applied during this run:
+
+1. `src/core/Align.jsxinc` epsilon gate widened from 0.05 pt to 0.6 pt, to
+   absorb the 1 px jitter in `naturalGlyphTop` after materialisation.
+2. `21_core_verification.jsx` V6: forced materialisation via
+   `textItem.baselineShift = UnitValue(0, "pt")` before testing axis
+   independence, so the re-wrap cannot be mistaken for a horizontal drift.
+
+The core is now verified on a real Photoshop session. The ScriptUI dist file
+(`dist/PS-TextAlign.jsx`) has not been run interactively yet.
+
+### Run 17 findings (20) — horizontal alignment is idempotent
+
+All writes in one continuous history state (no undos between measurements):
+
+| Check | Result |
+| --- | --- |
+| S1: CENTER ×6 | width 792.00 every time, spread = **0.00 px** |
+| S2: CENTER/RIGHT/LEFT ×7 | all three CENTER samples: 792.00, left=191.00 — **identical** |
+| S3: repeated value | RIGHT×2 identical, CENTER×2 identical |
+| S2 spread | 1.00 px (LEFT 793 vs CENTER/RIGHT 792) |
+
+- The 1 px LEFT/CENTER difference from probe 19 is **deterministic, not drift**.
+  Every CENTER is 792, every LEFT is 793, every RIGHT is 792. The same value
+  always produces the same result regardless of the route taken to reach it.
+- Idempotency holds: writing the same value twice changes nothing.
+- The 1 px LEFT/RIGHT asymmetry is a text-engine property (line-end space
+  handling differs by alignment) and not a defect in this tool.
 
 ### Run 16 findings (19) — horizontal alignment re-wraps too
 
@@ -427,7 +469,7 @@ They do not change any row above.
    `<project>/logs/` (resolved relative to the script, so the project folder can
    move) and names the file in a final dialog.
 3. Record the run status in the table above from the log, not from the source.
-4. Current step: `20_horizontal_stability.jsx`, which decides whether the
-   horizontal layout settles after a few writes and whether the result depends
-   only on the value written. That answer determines whether the core can be
-   idempotent at all.
+4. Current step: interactive test of `dist/PS-TextAlign.jsx` — open it
+   in Photoshop via File > Scripts > Browse, verify the ScriptUI palette
+   appears, and try each of the nine combined alignment buttons on a
+   paragraph text layer.

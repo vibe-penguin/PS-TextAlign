@@ -1,0 +1,21 @@
+// PS-TextAlign — dist / PSTextAlign.core.jsxinc
+//
+// Headless core library. No ScriptUI, no alert/confirm/prompt.
+// Load with:
+//   #include "/path/to/PSTextAlign.core.jsxinc"
+// or:
+//   $.evalFile(new File("/path/to/PSTextAlign.core.jsxinc"));
+//
+// After loading, the PSTextAlign namespace exposes:
+//   PSTextAlign.align(doc, layer, horizontal, vertical, options)
+//   PSTextAlign.alignHorizontal(doc, layer, horizontal, options)
+//   PSTextAlign.alignVertical(doc, layer, vertical, options)
+//   PSTextAlign.alignBatch(doc, layers, horizontal, vertical, options)
+//
+// See src/PSTextAlign.jsxinc for the full API contract.
+
+#include "../src/core/ActionManager.jsxinc"
+#include "../src/core/Geometry.jsxinc"
+#include "../src/core/Style.jsxinc"
+#include "../src/core/Align.jsxinc"
+#include "../src/PSTextAlign.jsxinc"

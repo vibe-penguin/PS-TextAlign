@@ -1,0 +1,197 @@
+// PS-TextAlign — src / PSTextAlign.jsxinc
+//
+// Public API. Load this file (via #include or $.evalFile) to get the
+// PSTextAlign namespace with alignHorizontal, alignVertical and align.
+//
+// Design rules (see CLAUDE.md):
+//   * ES3-compatible JavaScript only.
+//   * No ScriptUI, no alert/confirm/prompt, no document side-effects on load.
+//   * All alignment options and document/layer references passed explicitly.
+//   * One suspendHistory per UI call. When called as a submodule, the caller
+//     controls history — do not pass ownHistory:true in that case.
+//
+// Return shape (all calls):
+//   {
+//     success:    boolean,
+//     layerId:    number,
+//     changed:    boolean,     // true if any property was written
+//     horizontal: string|null, // the horizontal value that was applied
+//     vertical:   string|null, // the vertical value that was applied
+//     shiftPt:    number|null, // baseline shift actually written, in points
+//     warnings:   string[],   // non-fatal issues (e.g. re-wrap, overflow)
+//     error:      string|null  // null on success
+//   }
+
+#include "core/ActionManager.jsxinc"
+#include "core/Geometry.jsxinc"
+#include "core/Style.jsxinc"
+#include "core/Align.jsxinc"
+
+(function () {
+    if (typeof PSTextAlign === "undefined") { PSTextAlign = {}; }
+    if (PSTextAlign._apiLoaded) { return; }
+
+    // isSupported(layer) -> { supported: bool, reason: string }
+    function isSupported(layer) {
+        try {
+            if (layer.kind !== LayerKind.TEXT) {
+                return { supported: false, reason: "not a text layer" };
+            }
+            var item = layer.textItem;
+            if (item.kind !== TextType.PARAGRAPHTEXT) {
+                return { supported: false, reason: "point text is not supported" };
+            }
+        } catch (e) {
+            return { supported: false, reason: "could not inspect layer: " + e };
+        }
+        return { supported: true, reason: null };
+    }
+
+    function emptyResult(layerId) {
+        return {
+            success:    false,
+            layerId:    layerId || -1,
+            changed:    false,
+            horizontal: null,
+            vertical:   null,
+            shiftPt:    null,
+            warnings:   [],
+            error:      null
+        };
+    }
+
+    // alignHorizontal(doc, layer, horizontal, options)
+    //   horizontal: "left"|"center"|"right"|"justify"|...
+    //   options:    { ownHistory: bool }
+    PSTextAlign.alignHorizontal = function (doc, layer, horizontal, options) {
+        var opts = options || {};
+        var result = emptyResult(layer ? layer.id : -1);
+        result.horizontal = horizontal || null;
+
+        var check = isSupported(layer);
+        if (!check.supported) {
+            result.error = check.reason;
+            return result;
+        }
+
+        function run() {
+            var r = PSTextAlign.Align.alignHorizontal(layer, doc, horizontal);
+            result.success  = r.ok;
+            result.changed  = r.changed;
+            result.error    = r.error || null;
+            if (r.warning) { result.warnings.push(r.warning); }
+        }
+
+        if (opts.ownHistory) {
+            doc.suspendHistory("Align horizontal", "run()");
+        } else {
+            run();
+        }
+        return result;
+    };
+
+    // alignVertical(doc, layer, vertical, options)
+    //   vertical: "top"|"center"|"bottom"
+    //   options:  { ownHistory: bool }
+    PSTextAlign.alignVertical = function (doc, layer, vertical, options) {
+        var opts = options || {};
+        var result = emptyResult(layer ? layer.id : -1);
+        result.vertical = vertical || null;
+
+        var check = isSupported(layer);
+        if (!check.supported) {
+            result.error = check.reason;
+            return result;
+        }
+
+        function run() {
+            var r = PSTextAlign.Align.alignVertical(layer, doc, vertical);
+            result.success  = r.ok;
+            result.changed  = r.changed;
+            result.shiftPt  = (r.shiftPt !== undefined) ? r.shiftPt : null;
+            result.error    = r.error || null;
+            if (r.warning) { result.warnings.push(r.warning); }
+        }
+
+        if (opts.ownHistory) {
+            doc.suspendHistory("Align vertical", "run()");
+        } else {
+            run();
+        }
+        return result;
+    };
+
+    // align(doc, layer, horizontal, vertical, options)
+    //   Applies horizontal first (then re-reads geometry), then vertical.
+    //   options: { ownHistory: bool }
+    PSTextAlign.align = function (doc, layer, horizontal, vertical, options) {
+        var opts = options || {};
+        var result = emptyResult(layer ? layer.id : -1);
+        result.horizontal = horizontal || null;
+        result.vertical   = vertical || null;
+
+        var check = isSupported(layer);
+        if (!check.supported) {
+            result.error = check.reason;
+            return result;
+        }
+
+        function run() {
+            if (horizontal) {
+                var hRes = PSTextAlign.Align.alignHorizontal(layer, doc, horizontal);
+                if (!hRes.ok) {
+                    result.error = hRes.error;
+                    return;
+                }
+                if (hRes.changed) { result.changed = true; }
+                if (hRes.warning) { result.warnings.push(hRes.warning); }
+            }
+            if (vertical) {
+                var vRes = PSTextAlign.Align.alignVertical(layer, doc, vertical);
+                if (!vRes.ok) {
+                    result.error = vRes.error;
+                    return;
+                }
+                if (vRes.changed) { result.changed = true; }
+                result.shiftPt = (vRes.shiftPt !== undefined) ? vRes.shiftPt : null;
+                if (vRes.warning) { result.warnings.push(vRes.warning); }
+            }
+            result.success = true;
+        }
+
+        if (opts.ownHistory) {
+            doc.suspendHistory("Align text", "run()");
+        } else {
+            run();
+        }
+        return result;
+    };
+
+    // alignBatch(doc, layers, horizontal, vertical, options)
+    //   Processes every layer in the array; never aborts on a single failure.
+    //   options: { ownHistory: bool }
+    //   Returns array of result objects.
+    PSTextAlign.alignBatch = function (doc, layers, horizontal, vertical, options) {
+        var opts = options || {};
+        var results = [];
+
+        function run() {
+            for (var i = 0; i < layers.length; i++) {
+                var layer = layers[i];
+                var r = PSTextAlign.align(doc, layer, horizontal, vertical, { ownHistory: false });
+                r.layerId = layer.id;
+                results.push(r);
+            }
+        }
+
+        if (opts.ownHistory) {
+            var label = "Align text" + (layers.length > 1 ? " (" + layers.length + " layers)" : "");
+            doc.suspendHistory(label, "run()");
+        } else {
+            run();
+        }
+        return results;
+    };
+
+    PSTextAlign._apiLoaded = true;
+})();

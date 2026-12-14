@@ -1,0 +1,91 @@
+// PS-TextAlign — core / Geometry.jsxinc
+//
+// Frame and glyph geometry helpers.
+// No document mutation. No ScriptUI. Safe to include multiple times.
+
+(function () {
+    if (typeof PSTextAlign === "undefined") { PSTextAlign = {}; }
+    if (PSTextAlign.Geometry) { return; }
+
+    var G = {};
+
+    // px() — coerce a UnitValue or plain number to pixels.
+    function px(v) {
+        if (v && typeof v.as === "function") { return v.as("px"); }
+        return Number(v);
+    }
+
+    // measureLayer(layer, doc) -> geometry object or null.
+    //
+    // Returns:
+    //   frameLeft, frameTop, frameRight, frameBottom, frameWidth, frameHeight
+    //   glyphLeft, glyphTop, glyphRight, glyphBottom, glyphWidth, glyphHeight
+    //   currentShiftPt   — textItem.baselineShift in points
+    //   pxPerPt          — document resolution / 72
+    //   isRotated        — true when the transform includes non-zero rotation
+    //
+    // All coordinates are in document-space pixels.
+    // Glyph bounds reflect the current baselineShift; use naturalGlyphTop /
+    // naturalGlyphBottom (which subtract the current shift) for idempotent math.
+    G.measureLayer = function (layer, doc) {
+        var item = layer.textItem;
+        var res = doc.resolution;
+        var pxPerPt = res / 72;
+
+        var anchor, fw, fh;
+        try {
+            var p = item.position;
+            anchor = { x: px(p[0]), y: px(p[1]) };
+        } catch (e1) { return null; }
+        try { fw = px(item.width); } catch (e2) { return null; }
+        try { fh = px(item.height); } catch (e3) { return null; }
+
+        var b;
+        try {
+            var raw = layer.boundsNoEffects;
+            b = [px(raw[0]), px(raw[1]), px(raw[2]), px(raw[3])];
+        } catch (e4) { return null; }
+
+        var shiftPt = 0;
+        try {
+            var sv = item.baselineShift;
+            shiftPt = (sv && typeof sv.as === "function") ? sv.as("pt") : Number(sv);
+        } catch (e5) { shiftPt = 0; }
+
+        // Detect rotation by checking whether the glyph bounding box is
+        // consistent with an axis-aligned frame. A rotated layer's axis-aligned
+        // bbox will differ from fw × fh by more than rounding.
+        var isRotated = false;
+        try {
+            var bw = b[2] - b[0];
+            var bh = b[3] - b[1];
+            isRotated = (Math.abs(bw - fw) > 2 || Math.abs(bh - fh) > 2) &&
+                        (Math.abs(bw - fh) > 2 || Math.abs(bh - fw) > 2);
+        } catch (e6) { isRotated = false; }
+
+        var shiftPx = shiftPt * pxPerPt;
+
+        return {
+            frameLeft:   anchor.x,
+            frameTop:    anchor.y,
+            frameRight:  anchor.x + fw,
+            frameBottom: anchor.y + fh,
+            frameWidth:  fw,
+            frameHeight: fh,
+            glyphLeft:   b[0],
+            glyphTop:    b[1],
+            glyphRight:  b[2],
+            glyphBottom: b[3],
+            glyphWidth:  b[2] - b[0],
+            glyphHeight: b[3] - b[1],
+            // Natural bounds: where the glyph block would be at shift = 0.
+            naturalGlyphTop:    b[1] + shiftPx,
+            naturalGlyphBottom: b[3] + shiftPx,
+            currentShiftPt: shiftPt,
+            pxPerPt:        pxPerPt,
+            isRotated:      isRotated
+        };
+    };
+
+    PSTextAlign.Geometry = G;
+})();

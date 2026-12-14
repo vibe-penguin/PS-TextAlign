@@ -1,0 +1,116 @@
+// PS-TextAlign — core / Style.jsxinc
+//
+// Read and write text layer styles through the DOM.
+// All writes use absolute values, never increments, so the result
+// is idempotent. No document mutation on read. No ScriptUI.
+
+(function () {
+    if (typeof PSTextAlign === "undefined") { PSTextAlign = {}; }
+    if (PSTextAlign.Style) { return; }
+
+    var S = {};
+
+    // readJustification(layer) -> string or null
+    //   Returns one of: "left" "center" "right" "justify" "justifyLeft"
+    //   "justifyCenter" "justifyRight" "justifyAll" or null on error.
+    S.readJustification = function (layer) {
+        try {
+            var j = layer.textItem.justification;
+            if (j === Justification.LEFT)          { return "left"; }
+            if (j === Justification.CENTER)        { return "center"; }
+            if (j === Justification.RIGHT)         { return "right"; }
+            if (j === Justification.JUSTIFY)       { return "justify"; }
+            if (j === Justification.JUSTIFYLEFT)   { return "justifyLeft"; }
+            if (j === Justification.JUSTIFYCENTER) { return "justifyCenter"; }
+            if (j === Justification.JUSTIFYRIGHT)  { return "justifyRight"; }
+            if (j === Justification.JUSTIFYALL)    { return "justifyAll"; }
+            return null;
+        } catch (e) { return null; }
+    };
+
+    // justificationEnum(string) -> Justification constant or null
+    S.justificationEnum = function (name) {
+        if (name === "left")          { return Justification.LEFT; }
+        if (name === "center")        { return Justification.CENTER; }
+        if (name === "right")         { return Justification.RIGHT; }
+        if (name === "justify")       { return Justification.JUSTIFY; }
+        if (name === "justifyLeft")   { return Justification.JUSTIFYLEFT; }
+        if (name === "justifyCenter") { return Justification.JUSTIFYCENTER; }
+        if (name === "justifyRight")  { return Justification.JUSTIFYRIGHT; }
+        if (name === "justifyAll")    { return Justification.JUSTIFYALL; }
+        return null;
+    };
+
+    // writeJustification(layer, name) -> { ok, changed, warning }
+    //   name: one of the strings above.
+    //   changed: true if the written value differs from what was stored.
+    //   warning: non-null string if a re-wrap was detected.
+    S.writeJustification = function (layer, name, geomBefore) {
+        var val = S.justificationEnum(name);
+        if (!val) {
+            return { ok: false, changed: false, warning: null,
+                     error: "Unknown justification: " + name };
+        }
+        var before = geomBefore || null;
+        var currentWidth = before ? (before.glyphRight - before.glyphLeft) : null;
+
+        try {
+            layer.textItem.justification = val;
+        } catch (e) {
+            return { ok: false, changed: false, warning: null, error: String(e) };
+        }
+
+        var warning = null;
+        if (currentWidth !== null) {
+            try {
+                var raw = layer.boundsNoEffects;
+                var afterWidth = raw[2].as("px") - raw[0].as("px");
+                if (Math.abs(afterWidth - currentWidth) > 0.5) {
+                    warning = "Line breaks changed on first style write (paragraph style materialised). " +
+                              "This is a one-time change per layer.";
+                }
+            } catch (ew) { /* cannot measure; skip warning */ }
+        }
+
+        return { ok: true, changed: true, warning: warning, error: null };
+    };
+
+    // readBaselineShift(layer) -> points (number) or null
+    S.readBaselineShift = function (layer) {
+        try {
+            var v = layer.textItem.baselineShift;
+            return (v && typeof v.as === "function") ? v.as("pt") : Number(v);
+        } catch (e) { return null; }
+    };
+
+    // writeBaselineShift(layer, pt, geomBefore) -> { ok, changed, warning }
+    //   pt: absolute value in points. Positive = up.
+    S.writeBaselineShift = function (layer, pt, geomBefore) {
+        var current = S.readBaselineShift(layer);
+        var before = geomBefore || null;
+        var currentWidth = before ? (before.glyphRight - before.glyphLeft) : null;
+
+        try {
+            layer.textItem.baselineShift = UnitValue(pt, "pt");
+        } catch (e) {
+            return { ok: false, changed: false, warning: null, error: String(e) };
+        }
+
+        var changed = (current === null || Math.abs(current - pt) > 0.001);
+        var warning = null;
+        if (currentWidth !== null) {
+            try {
+                var raw = layer.boundsNoEffects;
+                var afterWidth = raw[2].as("px") - raw[0].as("px");
+                if (Math.abs(afterWidth - currentWidth) > 0.5) {
+                    warning = "Line breaks changed on first style write (paragraph style materialised). " +
+                              "This is a one-time change per layer.";
+                }
+            } catch (ew) { /* cannot measure; skip warning */ }
+        }
+
+        return { ok: true, changed: changed, warning: warning, error: null };
+    };
+
+    PSTextAlign.Style = S;
+})();
