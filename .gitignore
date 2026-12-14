@@ -1,0 +1,14 @@
+# Windows folder configuration, not project content
+desktop.ini
+Thumbs.db
+
+# OS / editor noise
+.DS_Store
+*.bak
+*.tmp
+.vscode/
+.idea/
+
+# Photoshop
+*.psb.tmp
+*.autosave
