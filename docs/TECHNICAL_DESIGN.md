@@ -81,6 +81,385 @@ layer (MicrosoftYaHei 50 pt), frame 770 × 649 px, glyph bounds 740 × 461 px.
   it as read-only still, but it is not the style carrier; the style carrier is
   `textStyleRange`/`paragraphStyleRange`.
 
+### 2.2 Run 2 findings (after the write-path fixes)
+
+Runs 2 of 03 and 04 changed the picture from "write path broken" to "write path
+accepted but lossy":
+
+- The `setd` call no longer errors. One style run is rewritten and the document
+  history records the change.
+- The value does not stick: reading `baselineShift` back from a fresh
+  descriptor read returns `0 pointsUnit`, not the 10 pt that was written.
+- The layer descriptor is byte-identical before and after (`changed: 0,
+  added: 0, removed: 0` in the diff), yet the DOM bounds moved. The only
+  consistent reading is that Photoshop re-composed the text from the supplied
+  descriptor and threw away the value it did not accept.
+- That re-composition is a real reflow, not a stale cache: bounds left 160 → 158,
+  right 900 → 926 (width 740 → 768), stable on immediate re-query. Line
+  breaking changed with no change in content, font or size. This alone breaks
+  the non-destructive requirement.
+- `selectTextRange` does not exist in PS 25.5, so the "select all characters
+  and set one attribute" route is unavailable under that action name.
+- The generic dumper is blind exactly where it matters: keys whose typed getter
+  throws all render as the same error string, so a descriptor diff reports zero
+  changes while geometry moves. 05 replaces it with a probing dumper that tries
+  each getter and reports which one worked.
+
+Consequence: route A as implemented in 03/04 is **not viable**. It is not yet
+proven that no viable form exists — the canonical property-reference form and a
+null-write control are untested. Until 05 runs, the honest statement is that
+this write path stores nothing and reflows the text.
+
+The null-write control in 05 is the decisive experiment. If a verbatim
+descriptor re-lays out the text, then every write through this path is lossy and
+route A dies regardless of which property is being set. If a verbatim write is
+clean, the reflow comes from the modification itself, and the style-range
+structure is the thing to fix.
+
+### 2.3 Run 3 findings (05) — the values are strings
+
+The probe dump finally exposed the real encoding:
+
+```
+textStyleRange[0].from                    string "0"
+textStyleRange[0].to                      string "227"
+textStyleRange[0].textStyle.baselineShift string "0"
+```
+
+On PS 25.5 the text style object is **string-encoded**, not typed. Every
+attempt so far wrote `baselineShift` with `putUnitDouble(..., "pointsUnit", ...)`,
+which is a type mismatch. That is the leading explanation for both symptoms:
+the value is rejected, and the text is re-composed from the descriptor defaults,
+which changes line breaking.
+
+Two structural facts also came out of the dump:
+
+- `executeActionGet(Prpr:"Txt ")` returns a descriptor with a **single key**
+  (`textKey`, which is Photoshop's long name for the `'Txt '` object). The
+  style ranges live one level down, so `getList("textStyleRange")` on that
+  descriptor fails with "The requested property does not exist". The layer
+  descriptor path returns the `'Txt '` object directly and is the one to use.
+- The property-reference form cannot be used for writing at all: PS answers
+  `The command "Set" is not currently available.` Only the layer-reference form
+  executes.
+
+Still open: the correct (property key, object class) pair for a layer-reference
+set. 03/04 used `"T   "` with class `"Txt "` and stored nothing. ScriptListener
+records text *content* writes as `"T   "` with class `"TxLr"`. Probe 06 writes
+the descriptor back unchanged through each candidate pair and measures reflow,
+then writes a string baseline shift through the first clean pair.
+
+Search terms for future us: a pair that round-trips unchanged is the only
+acceptable foundation; a pair that re-lays out text with zero modifications is
+disqualified regardless of what it stores.
+
+### 2.4 Run 6 findings (09) — the harvest worked, the write-back did not
+
+09 duplicated the layer, forced a materialising write on the duplicate, and
+harvested the resulting paragraph style:
+
+```
+paragraph style keys before materialise : 3
+paragraph style keys after  materialise : 31
+align = left, autoLeadingPercentage = "1.2", leadingType = leadingBelow,
+hyphenate = "false", textEveryLineComposer = "true",
+textComposerEngine = textOptycaComposer, all indents/space = "0"
+```
+
+So the sparse-delta explanation in 2.3 is confirmed: Photoshop stores a 3-key
+delta, fills in defaults on any write, and re-composes from them.
+
+Both write-back stages were **rejected** with a bare
+`Could not complete the command because of a program error.` No measurement was
+taken, so neither question 09 asked has an answer. The reconstruction in
+`paragraphStyleCopy()` is the prime suspect — it rebuilds all 31 keys by
+probing getters for the value type, and no key was reported as skipped, so any
+corruption is in the guessed types rather than in a missing key.
+
+A design flaw in 09 is worth recording separately: the harvest was taken from a
+duplicate that had **already** reflowed to 768 px, so the harvested style
+describes the reflowed layout. Even a successful write-back would have produced
+768 px and could not have shown that a complete style preserves 740 px.
+
+Probe 10 replaces this with a question that does not depend on reconstructing
+anything: diff the `'Txt '` subtree across a verbatim write to see which field
+moves the text, then erase one top-level key at a time (`textShape`,
+`paragraphStyleRange`, `textStyleRange`) to see whether a nearly complete
+descriptor avoids the re-composition. `textShape` is the first suspect: it
+carries the text area (`bounds` `0/0/649/770` in frame-local space), and every
+write so far has sent it back for Photoshop to re-derive the frame from.
+
+### 2.5 Run 7 findings (10) — the reflow is caused by one key
+
+10 stopped asking whether a write is stable and asked which key makes it
+unstable, by erasing one top-level key at a time from an otherwise verbatim
+`'Txt '` write:
+
+| Stage | Key omitted | Bounds after | Stable |
+| --- | --- | --- | --- |
+| G1 | none | 740 → 768 | no |
+| G2 | `textShape` | 740 → 768 | no |
+| **G3** | **`paragraphStyleRange`** | **740 → 740** | **yes** |
+| G4 | `textStyleRange` | 740 → 768 | no |
+| G5 | `textShape` + shift 10 pt | 740 → 768 | no |
+| G6 | `textShape`, written twice | first == second | — |
+
+- **`paragraphStyleRange` is the sole cause.** Sending that list back is what
+  makes Photoshop materialise the 3-key delta into 31 keys and compose from the
+  defaults. Omitting it leaves the paragraph style — and the layout — untouched.
+- `textShape` is not involved: the frame is not re-derived from the descriptor.
+- Writing the character styles (`textStyleRange`) alone does not reflow, so a
+  character-level write is layout-safe as long as the paragraph list stays out.
+- Absolute writes are repeatable: writing the same value twice gives identical
+  bounds, so the idempotency strategy in §8 remains valid.
+- Consequence for every earlier result: the shift was always discarded together
+  with `paragraphStyleRange`, never because `baselineShift` itself is
+  unwritable. Probe 11 tests the shift on the layout-safe path.
+- Tool defect worth remembering: the G1 field-by-field diff reported
+  `0/0/0` because the dumper emitted only the 12 top-level keys and never
+  descended. `AM.dumpDescriptor` must be repaired before it is used as
+  evidence again; the bisect, not the diff, answered the question.
+
+### 2.6 Run 8 findings (11) — the Action Manager shift is dead, the DOM is not
+
+11 wrote the shift on the one path 10 proved layout-stable:
+
+| Stage | Action | Result |
+| --- | --- | --- |
+| C1 | `'Txt '` without `paragraphStyleRange` | bounds identical to 0.01 px, paragraph keys stay 3 |
+| C2 | same, absolute `baselineShift = "10"` | read back `"0"`, zero movement |
+| C3 | same, absolute `-10` | read back `"0"`, zero movement |
+| C4 | absolute `+20` twice | identical bounds both times |
+| C5 | DOM `textItem.justification` | CENTER / RIGHT / LEFT all apply and read back |
+| C6 | CENTER, then a character-style write | centering survives, shift still `"0"` |
+
+- **Route A as specified is finished.** `baselineShift` is not lost to the
+  reflow — C2 left the layout completely untouched and the value was still
+  discarded. No encoding works: not the string, not the unit double.
+- `textItem.justification` is writable through the DOM and reads back
+  correctly, so the DOM setters reach the text engine by a path the descriptor
+  write does not. `TextItem.baselineShift` exists as a DOM property and has
+  never been tried. Probe 12 tests it.
+- Horizontal caveat, recorded now so it is not rediscovered later: every
+  justification write materialised the paragraph style (3 → 31 keys) and
+  changed line breaking (740 → 765/766/768 px). A horizontal implementation
+  that writes justification cannot claim "wrap points unchanged" (T05) until
+  the materialisation side effect is understood or avoided.
+
+### 2.7 Run 9 findings (12) — the vertical lever is real
+
+`textItem.baselineShift` works, and works exactly:
+
+| Setting | Measured |
+| --- | --- |
+| `+10 pt` | glyph box up exactly 10 px; DOM reads `10 pt`, AM reads `"10"` |
+| `-10 pt` | down exactly 10 px; reads `-10` |
+| `0 pt`, applied twice | identical both times; vertical position back to the original |
+| `+18 pt` | exactly 18 px (so it is not a font-metric control) |
+
+- Exact, linear, symmetric, reversible, idempotent. Positive values move glyphs
+  up (superscript convention). This replaces route A's dead Action Manager path
+  and is a documented DOM property, not an undocumented descriptor write.
+- The cost is unchanged: each write materialises the paragraph style (3 → 31
+  keys) and re-wraps 740 → 768 px, and resetting the shift does not undo it.
+  Vertical offset and horizontal layout are therefore separable in principle —
+  the shift part is solved, the paragraph-style part is not.
+- Character style survives intact: one run, same font, size, tracking, leading,
+  horizontal scale.
+- Open question for probe 13: is one materialised value to blame (a default that
+  differs from what the layer was inheriting), or does re-composition simply
+  land on a different break even with correct values? The probe writes the
+  harvested 31-key style back with one value replaced at a time, passing the
+  harvested descriptor through as-is so 09's rebuild bug cannot recur.
+
+### 2.8 Run 10 findings (13) — Photoshop refuses any corrected paragraph style
+
+13 wrote the harvested 31-key paragraph style back with one value replaced at a
+time (composer engine, hyphenation, hanging punctuation, kinsoku, kashida,
+leading type, auto-leading).
+
+- The **control** (style written back unchanged) is accepted and reproduces the
+  re-wrap 740 → 768. So a complete style can be written; 09 failed only because
+  it rebuilt the style key by key.
+- Every single-value variant — **20 of them** — was rejected with the generic
+  program error, including a change as innocuous as `leadingType`
+  `leadingBelow` ↔ `leadingAbove`. Photoshop validates the paragraph style
+  against its own materialisation and refuses anything that differs. Pinning a
+  corrected default is therefore not a route.
+- **Manual evidence** (Character panel, 0 pt vs 10 pt, screenshots): the line
+  breaks are identical before and after. The panel's baseline shift does not
+  re-wrap, while the scripted DOM write does. The re-wrap is not inherent to
+  baseline shift — it belongs to the write path.
+- Two explanations remain, and 14 is a read-only script that separates them:
+  1. The panel uses a character-only write that never touches the paragraph
+     style. If so, its Action Manager form is still to be found and the
+     re-wrap is avoidable.
+  2. The document was already materialised when the manual comparison was made
+     (the paragraph style is a one-way change), so no re-wrap was possible. If
+     the panel's write also ends at 31 keys, this is the answer.
+- Method note: comparing two runs of a read-only script either side of a manual
+  action is the cheapest way to characterise an operation Photoshop does not
+  expose to scripting. It needs no write path of our own to be trusted.
+
+### 2.9 Run 11 findings (14) — the panel writes a character-only style
+
+14 is a read-only script, run twice either side of a manual Character-panel
+change on the same layer:
+
+| | 0 pt | 10 pt |
+| --- | --- | --- |
+| glyph bounds | `[160, 293, 900, 754]` | `[160, 283, 900, 744]` |
+| vertical move | — | −10 px exactly |
+| horizontal extents | 160…900 | 160…900, unchanged |
+| **paragraph style keys** | **3** | **3** |
+| history state | `New Type Layer` | `Set Character Style` |
+
+- The panel applies a baseline shift **without materialising the paragraph
+  style**, so nothing re-wraps. The path exists; the script has not found it.
+- The 740 → 768 re-wrap therefore belongs to the scripted write, not to
+  baseline shift. `textItem.baselineShift` is correct in value and wrong in
+  mechanism: it rewrites the whole text style.
+- Positive shift moves glyphs up, matching the scripted property. The
+  screenshot impression of downward movement was a scaling artefact.
+- Selection scope is irrelevant: whole-text selection and layer-only selection
+  give the same result.
+- Working hypothesis for 15: the panel's `Set Character Style` action addresses
+  the character range with **integer** `from`/`to`. The descriptor reads them
+  back as strings, and 11's C2 wrote those strings straight back — accepted,
+  but with nothing to apply to, which matches "accepted and stored nothing".
+- Method note: this pair of read-only runs is the cheapest way to characterise
+  an operation Photoshop keeps out of the scripting API, and it needs no write
+  path of our own to be trusted.
+
+### 2.10 Run 12 findings (15) — invalid run, and the rule it produced
+
+15 produced no verdict and is recorded as invalid rather than as a failure:
+
+- The document was still at Baseline Shift 10 pt from the manual test of 14,
+  and the probe wrote 10 pt again. "Read back 10, no movement" is exactly what
+  a write that does nothing produces, so no stage could distinguish success
+  from a no-op.
+- The two rejected stages rebuilt each `textStyleRange` item with only `from`,
+  `to` and `textStyle`. Photoshop rejects an item missing its other keys, which
+  is unrelated to the string-vs-integer question the probe was built to answer.
+  11's C2 was accepted precisely because it kept the item intact.
+
+Two rules now apply to every write probe:
+
+1. **Never test with a value equal to the current one.** Read the current value
+   and write a different one, then check the movement matches.
+2. **Mutate the existing sub-object; never rebuild it.** Photoshop validates
+   sub-object completeness and refuses anything partial — the same rule that
+   rejected the corrected paragraph styles in 13.
+
+Probe 16 applies both, and is also self-calibrating with respect to whatever
+state the document is left in.
+
+### 2.11 Run 13 findings (16) — Action Manager never applies baselineShift
+
+16 wrote a value different from the current one (the rule from 2.10) and
+reported per-stage verdicts:
+
+| Stage | Addressing | `paragraphStyleRange` | Read back (target) |
+| --- | --- | --- | --- |
+| X1 | integer | dropped | `"10"` (0) |
+| X2 | string | dropped | rejected |
+| X3 | untouched | dropped | `"10"` (0) |
+| X4 | integer, class `Txt ` | dropped | `"10"` (0) |
+| X5 | integer | kept | `"10"` (0), 740 → 768, keys 31 |
+
+- **Integer range addressing is required** — string addressing is rejected
+  outright. The hypothesis from 2.9 was correct and irrelevant: with integer
+  addressing the write is accepted and the value is still ignored.
+- **X5 is the decisive stage.** Even a full write that keeps the paragraph style
+  does not apply `baselineShift`. Across probes 03–16, Action Manager `setd` has
+  never applied this property in any encoding, addressing or payload form. Only
+  `textItem.baselineShift` does.
+- **Reinterpretation of earlier results.** Every write described as
+  "layout-safe" also stored nothing. Stability may therefore mean "Photoshop
+  ignored the character style", not "the style was applied without
+  re-composing". The conservative reading is the one recorded.
+- Probe defect worth remembering: the `stored` verdict used
+  `String(readBack).indexOf(target)`, so writing `0` against a current value of
+  `10` reported success. Verdicts must compare numbers exactly.
+- Remaining question, addressed by 17: is the paragraph materialisation a
+  **one-time** cost per layer? If the layout moves once and every later write
+  leaves it alone, vertical alignment is viable with a documented warning.
+  If the layout keeps moving, the lever is unusable.
+
+### 2.12 Run 14 findings (17) — the DOM lever is viable, at a one-time cost
+
+**The materialisation happens exactly once.** One write, then five more:
+
+| Write | Shift | Bounds | Keys |
+| --- | --- | --- | --- |
+| 1 | 20 | `[158, 273, 926, 734]` w=**768** | **31** |
+| 2 | 20 | `[158, 273, 926, 734]` | 31 |
+| 3 | 0 | `[158, 293, 926, 754]` | 31 |
+| 4 | 30 | `[158, 263, 926, 724]` | 31 |
+| 5 | 10 | `[158, 283, 926, 744]` | 31 |
+| 6 | 15 | `[158, 278, 926, 739]` | 31 |
+
+- Horizontal extents settle at 158…926 on the first write and never move again.
+  Every later shift is exact, linear and reversible to the pixel.
+- Justification and shift coexist: CENTER, then +10 pt moves up 10 px with no
+  horizontal change; restoring the shift keeps the centring.
+- `setCharacterStyle` / `setTextStyle` are not callable actions
+  (`The command "<unknown>" is not currently available`), so the panel's own
+  path cannot be reproduced by guessing IDs. The DOM property is the lever.
+
+**Design consequence.** The core is buildable on `textItem.justification` and
+`textItem.baselineShift`. The first style write on a layer whose paragraph style
+is still sparse re-wraps the text once; this is measurable (compare horizontal
+extents before and after) and will be returned as a warning, never silently.
+
+### 2.13 Run 15 findings (18) — Photoshop's paragraph write is incremental
+
+18 is a read-only script run either side of a manual Paragraph-panel change
+(Left → Center):
+
+| | before | after |
+| --- | --- | --- |
+| glyph bounds | `[160, 283, 900, 744]` w=740 | `[173, 283, 913, 744]` w=740 |
+| paragraph keys | 3 | 4 (`align` added) |
+| paragraph `align` | absent (inherits) | `center` |
+| `textItem.justification` | throws | `Justification.CENTER` |
+
+- The alignment change moves the block 13 px sideways and changes **no line
+  break**. Photoshop writes paragraph styles **incrementally** — one key added,
+  not 31 materialised.
+- That is the same rule that rejected probe 13 from the other side: Photoshop
+  accepts deltas and refuses rebuilt sub-objects.
+- `textItem.justification` reads back correctly after a native write, so the
+  horizontal lever works in both directions and needs no Action Manager.
+- Open for 19: whether the **first** alignment on a pristine layer is also
+  lossless. If it is, horizontal alignment costs nothing and the one-time
+  re-wrap warning applies only to vertical moves, which need `baselineShift`.
+
+### 2.14 Run 16 findings (19) — the first horizontal alignment re-wraps too
+
+| Stage | Action | Width | Keys |
+| --- | --- | --- | --- |
+| start (pristine) | — | 811 | 3 |
+| H1 | CENTER | **792** | **31** |
+| H2 | RIGHT | 792 | 31 |
+| H2 | LEFT | **793** | 31 |
+| H2 | CENTER | 792 | 31 |
+
+- The first **horizontal** alignment on a pristine layer re-wraps just as a
+  vertical one does. The one-time cost belongs to *the first style write of any
+  kind*, not to baseline shift.
+- 18 is not contradicted: its layer had already been materialised by probe 17,
+  so the panel had nothing to expand. Both findings describe the same mechanism
+  at different stages of the layer's life.
+- Writing an identical value still re-wraps when the style is sparse, because the
+  inherited alignment is not readable until something is written.
+- An unexplained 1 px difference appeared between routes to CENTER (792 vs 793).
+  Two candidates: real drift on every write, or a probe artefact — 19 wrapped
+  each stage in its own undo guard, so each measurement followed an undo rather
+  than the previous write. 20 measures a continuous sequence in one history
+  state to decide.
+
 ## 3. Descriptor anatomy (to be confirmed by 01)
 
 The `'Txt '` object on a text layer is expected to contain:

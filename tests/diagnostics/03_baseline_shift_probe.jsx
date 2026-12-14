@@ -111,7 +111,9 @@
         }
 
         var base = measure("before:");
-        var baseSnapshot = PS_DIAG.snapshot(layer, "before");
+        // Both snapshots must use the same root label or the diff compares
+        // "before.x" against "after.x" and reports everything as changed.
+        var baseSnapshot = PS_DIAG.snapshot(layer, "layer");
 
         // ---- writer ----------------------------------------------------
         // Adds deltaPt (points) to every style run, preserving relative offsets.
@@ -157,12 +159,6 @@
 
             executeAction(AM.charID("setd"), setDesc, DialogModes.NO);
             return written;
-        }
-
-        function writeSucceeded() {
-            // Silent no-ops are the failure mode to catch: re-read and compare.
-            var before = PS_DIAG.snapshot(layer, "check");
-            return before;
         }
 
         // ---- run 1: relative shift ------------------------------------
@@ -239,7 +235,7 @@
         PS_DIAG.section("Descriptor diff (after all probes, before restore)");
         PS_DIAG.withUndoGuard("diff", function () {
             shiftAllRuns(PROBE_SHIFT_PT);
-            var afterSnapshot = PS_DIAG.snapshot(layer, "after");
+            var afterSnapshot = PS_DIAG.snapshot(layer, "layer");
             PS_DIAG.reportDiff(PS_DIAG.diff(baseSnapshot, afterSnapshot), { limit: 120 });
         });
 

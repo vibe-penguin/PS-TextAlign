@@ -1,16 +1,62 @@
 # Known Limitations
 
-Status: **preliminary.** Written during Phase 1, before any diagnostic run.
-Entries marked *(unverified)* are expected limitations that the probes either
-confirm or remove. Nothing here is a final answer, and nothing here excuses a
-missing feature: each item states what a user will actually experience.
+Status: **based on measurements.** Every limitation below that is marked
+*(measured)* was produced by a diagnostic run recorded in
+`tests/TEST_REPORT.md`. Entries marked *(unverified)* are still expected but not
+yet confirmed. Each item states what a user will actually experience.
 
 ## Environment
 
-- **Photoshop is not available on the development machine.** All current
-  findings are static analysis of the API surface. `tests/TEST_REPORT.md`
-  records every case as `NOT TESTED` for that reason. No result has been
-  claimed as passing.
+- Diagnostics have run on Photoshop **25.5.0** with ExtendScript **4.5.12** on
+  Windows. Nothing has been verified on another version. Findings that depend on
+  how that build's text engine handles descriptor writes may differ elsewhere,
+  and the version is printed at the top of every log.
+
+## The one-time line-break change *(measured)*
+
+- **The first alignment of a layer can change where its lines break.** Photoshop
+  stores a paragraph style as a sparse 3-key delta while the text is untouched.
+  The first write that touches the style through the scripting DOM expands that
+  to 31 keys, and the text is re-composed: on the reference layer the block went
+  from 740 px wide to 768 px. The change is exact and one-way — every later
+  write leaves the layout alone (probe 17), and resetting the text does not undo
+  it.
+- The tool cannot prevent this with the scripting interface: Photoshop rejects
+  any paragraph style that differs from its own materialisation (probe 13), and
+  Action Manager never applies character properties at all (probe 16). So the
+  tool **detects** the change by measuring the horizontal extents before and
+  after, and reports it as a warning.
+- The Paragraph panel produces a similarly sized re-wrap when the alignment
+  changes, according to user observation. Probe 18 measures it; if it holds, the
+  re-wrap is ordinary Photoshop behaviour and not a defect the tool introduces.
+
+## Vertical alignment: what it can and cannot do *(measured)*
+
+- **Baseline shift is the only vertical lever.** The shift is exact, linear,
+  symmetric and reversible to the pixel at 72 ppi (probes 12 and 17).
+- **Mixed per-character baseline offsets** are supported as an offset applied on
+  top of each run's existing value, so relative offsets survive. Flattening them
+  to a single value is not permitted and will not be done.
+- **Point text is out of scope**: without a frame there is nothing to align
+  inside.
+- **Large shifts are not clamped** on the reference layer up to 30 pt. Beyond
+  that the text can leave the frame; that is reported as an overflow warning
+  rather than silently applied.
+
+## What Action Manager cannot do on this build *(measured)*
+
+Recorded so that a future session does not repeat the search:
+
+- `Prpr:"Txt "` property-reference writes are rejected (`Set` not available).
+- Partial (sub-object) writes of `'Txt '` are rejected.
+- String `from`/`to` range addressing is rejected; integers are required.
+- `baselineShift` written through `setd` — any encoding, any payload, with or
+  without `paragraphStyleRange` — is accepted and then ignored. Probes 03–16.
+- A paragraph style that differs from Photoshop's own materialisation is
+  rejected outright (probe 13).
+- `firstBaselineMinimum` is not writable; `frameBaselineAlignment` is writable
+  but only sets first-baseline placement by font metrics, not frame centring.
+- `setCharacterStyle` and `setTextStyle` are not callable actions (probe 17).
 
 ## Out of scope by design
 
@@ -25,7 +71,7 @@ rather than attempted:
 - live re-alignment as the user edits;
 - CEP / UXP plugin packaging.
 
-## Expected limitations of route A (baseline shift) *(unverified)*
+## Optical centring, not typographic centring *(unverified)*
 
 - **Optical centring, not typographic centring, if only glyph bounds are
   available.** Centring a line of `AG` and a line of `xg` by their ink extents
@@ -36,15 +82,8 @@ rather than attempted:
   than the frame, "centre" is still well defined, but Photoshop's overflow
   behaviour (whether the excess is visible or clipped) governs what the user
   sees. The tool will warn rather than pretend.
-- **Large shifts may be clamped** by the text engine. The limit, if any, is
-  unknown until 03 runs.
-- **Interaction with `First Baseline Offset`** (if Photoshop exposes it for the
-  document) is unknown and may change the frame's top reference.
 - **Non-uniform scale** may distort a baseline shift applied in points; the
   1px accuracy target is not guaranteed until T21 is measured.
-- **Kerning/hyphenation recomputation** after a descriptor write is possible;
-  any such change would show up in the 03 diff and would be treated as a
-  correctness failure, not a cosmetic one.
 
 ## Structural limitations
 
@@ -72,3 +111,8 @@ Listed because they are the tempting shortcuts:
 
 If a case cannot be made to work within these constraints, it is reported as a
 limitation.
+
+One more, specific to what these probes found: **do not suppress the one-time
+re-wrap warning** by running a silent dummy write on first use. The dummy write
+does not cost less than the real one and the user is entitled to know the layout
+changed.
