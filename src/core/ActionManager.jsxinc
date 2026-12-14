@@ -1,0 +1,251 @@
+// PS-TextAlign — core / ActionManager.jsxinc
+//
+// Minimal helper layer over Photoshop's Action Manager API.
+//
+// ExtendScript (ES3): no JSON, no Array extras, no block scoping.
+// This module never mutates a document, never opens UI and never touches
+// ScriptUI. It is safe to load more than once: the second load is a no-op.
+//
+// Load with:
+//   #include "/path/to/src/core/ActionManager.jsxinc"
+// or:
+//   $.evalFile(new File("/path/to/src/core/ActionManager.jsxinc"));
+
+(function () {
+    if (typeof PSTextAlign === "undefined") { PSTextAlign = {}; }
+    if (PSTextAlign.AM) { return; }
+
+    var AM = {};
+
+    // ------------------------------------------------------------------
+    // Type IDs
+    // ------------------------------------------------------------------
+    // charIDToTypeID throws on unknown four-character codes; stringIDToTypeID
+    // registers a new ID as a side effect. Both are wrapped so a diagnostic
+    // run never aborts on one bad lookup.
+
+    AM.charID = function (fourCC) {
+        try { return charIDToTypeID(fourCC); } catch (e) { return null; }
+    };
+
+    AM.stringID = function (name) {
+        try { return stringIDToTypeID(name); } catch (e) { return null; }
+    };
+
+    // Human readable name for a type ID: prefer the long string ID, fall back
+    // to the four-character code, then to the raw number.
+    AM.keyName = function (typeID) {
+        var name = null;
+        try { name = typeIDToStringID(typeID); } catch (e) { name = null; }
+        if (!name) {
+            try { name = typeIDToCharID(typeID); } catch (e2) { name = null; }
+        }
+        return name !== null && name !== "" ? name : ("0x" + typeID);
+    };
+
+    // ------------------------------------------------------------------
+    // Layer access (read only)
+    // ------------------------------------------------------------------
+
+    AM.getActiveLayerId = function (doc) {
+        var d = doc || app.activeDocument;
+        return d.activeLayer.id;
+    };
+
+    // Layer descriptor addressed by layer id. Works regardless of which layer
+    // is active, but the layer must belong to the active document.
+    AM.getLayerDescriptorById = function (layerId) {
+        var ref = new ActionReference();
+        ref.putIdentifier(AM.charID("Lyr "), layerId);
+        return executeActionGet(ref);
+    };
+
+    AM.getLayerDescriptorByDom = function (layer) {
+        return AM.getLayerDescriptorById(layer.id);
+    };
+
+    // The 'Txt ' object of a layer descriptor, or null for non-text layers.
+    AM.getTextDescriptor = function (layerDescriptor) {
+        var key = AM.charID("Txt ");
+        if (!key || !layerDescriptor.hasKey(key)) { return null; }
+        return layerDescriptor.getObjectValue(key);
+    };
+
+    // ------------------------------------------------------------------
+    // Descriptor rendering
+    // ------------------------------------------------------------------
+    // Turns an ActionDescriptor into an array of "path : value" lines. The
+    // format is stable enough to diff two snapshots field by field, which is
+    // how the probes detect unintended property changes.
+
+    var DEFAULT_OPTIONS = { maxString: 240, maxDepth: 40 };
+
+    function clip(text, opts) {
+        if (text === null || typeof text === "undefined") { return "null"; }
+        var s = String(text);
+        if (s.length <= opts.maxString) { return s; }
+        return s.substring(0, opts.maxString) + "... (" + s.length + " chars)";
+    }
+
+    function describeReference(ref) {
+        var parts = [];
+        var count = 0;
+        try { count = ref.count; } catch (e) { count = 0; }
+        for (var i = 0; i < count; i++) {
+            var part = "?";
+            try {
+                var desired = AM.keyName(ref.getDesiredClass(i));
+                var form = ref.getForm(i);
+                var value = "";
+                try { value = ref.getName(i); } catch (e1) { value = null; }
+                if (value === null) { try { value = String(ref.getIdentifier(i)); } catch (e2) { value = null; } }
+                if (value === null) { try { value = String(ref.getIndex(i)); } catch (e3) { value = null; } }
+                if (value === null) { try { value = AM.keyName(ref.getProperty(i)); } catch (e4) { value = null; } }
+                if (value === null) { value = "?"; }
+                part = desired + "/form" + form + (value !== "" ? ":" + value : "");
+            } catch (e5) {
+                part = "?";
+            }
+            parts.push(part);
+        }
+        return parts.join(" > ");
+    }
+
+    function dumpList(list, path, out, depth, opts) {
+        if (depth > opts.maxDepth) { out.push(path + " : <max depth>"); return; }
+        var count = 0;
+        try { count = list.count; } catch (e) { count = 0; }
+        for (var i = 0; i < count; i++) {
+            var itemPath = path + "[" + i + "]";
+            var type;
+            try { type = list.getType(i); } catch (e2) { continue; }
+            try {
+                if (type === DescValueType.OBJECTTYPE) {
+                    out.push(itemPath + " : <" + AM.keyName(list.getObjectType(i)) + ">");
+                    dumpDescriptor(list.getObjectValue(i), itemPath, out, depth + 1, opts);
+                } else if (type === DescValueType.LISTTYPE) {
+                    out.push(itemPath + " : list");
+                    dumpList(list.getList(i), itemPath, out, depth + 1, opts);
+                } else if (type === DescValueType.STRINGTYPE) {
+                    out.push(itemPath + " : \"" + clip(list.getString(i), opts) + "\"");
+                } else if (type === DescValueType.INTEGERTYPE) {
+                    out.push(itemPath + " : " + list.getInteger(i));
+                } else if (type === DescValueType.DOUBLETYPE) {
+                    out.push(itemPath + " : " + list.getDouble(i));
+                } else if (type === DescValueType.BOOLEANTYPE) {
+                    out.push(itemPath + " : " + list.getBoolean(i));
+                } else if (type === DescValueType.UNITDOUBLETYPE) {
+                    out.push(itemPath + " : " + list.getUnitDoubleValue(i) + " " +
+                             AM.keyName(list.getUnitDoubleType(i)));
+                } else if (type === DescValueType.ENUMERATEDTYPE) {
+                    var leType = "?", leVal = "?";
+                    try { leType = AM.keyName(list.getEnumerationType(i)); } catch (elet) {
+                        try { leType = String(list.getEnumerationType(i)); } catch (elet2) { leType = "?"; }
+                    }
+                    try { leVal = AM.keyName(list.getEnumerationValue(i)); } catch (elev) {
+                        try { leVal = String(list.getEnumerationValue(i)); } catch (elev2) { leVal = "?"; }
+                    }
+                    out.push(itemPath + " : " + leType + "." + leVal);
+                } else if (type === DescValueType.REFERENCETYPE) {
+                    var lrefStr = "?";
+                    try { lrefStr = describeReference(list.getReference(i)); } catch (elrf) { lrefStr = String(elrf); }
+                    out.push(itemPath + " : ref " + lrefStr);
+                } else {
+                    out.push(itemPath + " : <list type " + type + ">");
+                }
+            } catch (e3) {
+                out.push(itemPath + " : <error reading list item: " + e3 + ">");
+            }
+        }
+    }
+
+    function dumpDescriptor(desc, path, out, depth, opts) {
+        if (depth > opts.maxDepth) { out.push(path + " : <max depth>"); return; }
+        var count = 0;
+        try { count = desc.count; } catch (e) { count = 0; }
+        for (var i = 0; i < count; i++) {
+            var key;
+            try { key = desc.getKey(i); } catch (e2) { continue; }
+            var itemPath = path + "." + AM.keyName(key);
+            var type;
+            try { type = desc.getType(key); } catch (e3) { continue; }
+            try {
+                if (type === DescValueType.BOOLEANTYPE) {
+                    out.push(itemPath + " : " + desc.getBoolean(key));
+                } else if (type === DescValueType.INTEGERTYPE) {
+                    out.push(itemPath + " : " + desc.getInteger(key));
+                } else if (type === DescValueType.DOUBLETYPE) {
+                    out.push(itemPath + " : " + desc.getDouble(key));
+                } else if (type === DescValueType.STRINGTYPE) {
+                    out.push(itemPath + " : \"" + clip(desc.getString(key), opts) + "\"");
+                } else if (type === DescValueType.UNITDOUBLETYPE) {
+                    var uVal, uType;
+                    try { uVal = desc.getUnitDoubleValue(key); } catch (euv) { uVal = "?"; }
+                    try { uType = AM.keyName(desc.getUnitDoubleType(key)); } catch (eut) { uType = "?"; }
+                    out.push(itemPath + " : " + uVal + " " + uType);
+                } else if (type === DescValueType.ENUMERATEDTYPE) {
+                    // PS 25.x sometimes throws from getEnumerationType/Value even though
+                    // getType() correctly returned ENUMERATEDTYPE. Wrap each call.
+                    var eType = "?", eVal = "?";
+                    try { eType = AM.keyName(desc.getEnumerationType(key)); } catch (eet) {
+                        try { eType = String(desc.getEnumerationType(key)); } catch (eet2) { eType = "?"; }
+                    }
+                    try { eVal = AM.keyName(desc.getEnumerationValue(key)); } catch (eev) {
+                        try { eVal = String(desc.getEnumerationValue(key)); } catch (eev2) { eVal = "?"; }
+                    }
+                    out.push(itemPath + " : " + eType + "." + eVal);
+                } else if (type === DescValueType.OBJECTTYPE) {
+                    var oType = "?";
+                    try { oType = AM.keyName(desc.getObjectType(key)); } catch (eot) { oType = "?"; }
+                    out.push(itemPath + " : <" + oType + ">");
+                    try { dumpDescriptor(desc.getObjectValue(key), itemPath, out, depth + 1, opts); } catch (eov) {
+                        out.push(itemPath + ".<error> : " + eov);
+                    }
+                } else if (type === DescValueType.LISTTYPE) {
+                    out.push(itemPath + " : list");
+                    try { dumpList(desc.getList(key), itemPath, out, depth + 1, opts); } catch (elv) {
+                        out.push(itemPath + ".<error> : " + elv);
+                    }
+                } else if (type === DescValueType.REFERENCETYPE) {
+                    var refStr = "?";
+                    try { refStr = describeReference(desc.getReference(key)); } catch (erf) { refStr = String(erf); }
+                    out.push(itemPath + " : ref " + refStr);
+                } else if (type === DescValueType.RAWTYPE) {
+                    var raw = null;
+                    try { raw = desc.getData(key); } catch (e4) { raw = null; }
+                    out.push(itemPath + " : <raw " + (raw ? raw.length : 0) + " bytes>");
+                } else if (type === DescValueType.ALIASTYPE) {
+                    var aliasStr = "?";
+                    try { aliasStr = desc.getPath(key); } catch (eal) { aliasStr = String(eal); }
+                    out.push(itemPath + " : <alias> " + aliasStr);
+                } else if (type === DescValueType.CLASSTYPE) {
+                    var classStr = "?";
+                    try { classStr = AM.keyName(desc.getClass(key)); } catch (ecl) { classStr = String(ecl); }
+                    out.push(itemPath + " : <class " + classStr + ">");
+                } else {
+                    out.push(itemPath + " : <type " + type + ">");
+                }
+            } catch (e5) {
+                out.push(itemPath + " : <error reading value: " + e5 + ">");
+            }
+        }
+    }
+
+    // AM.dumpDescriptor(desc, label, options) -> array of "path : value" lines
+    AM.dumpDescriptor = function (desc, label, options) {
+        var opts = options || DEFAULT_OPTIONS;
+        var out = [];
+        dumpDescriptor(desc, label || "desc", out, 0, opts);
+        return out;
+    };
+
+    // AM.dumpList(list, label, options) -> array of lines
+    AM.dumpList = function (list, label, options) {
+        var opts = options || DEFAULT_OPTIONS;
+        var out = [];
+        dumpList(list, label || "list", out, 0, opts);
+        return out;
+    };
+
+    PSTextAlign.AM = AM;
+})();

@@ -1,0 +1,312 @@
+// PS-TextAlign — tests / diagnostics / _diag.jsxinc
+//
+// Shared helpers for the diagnostic scripts. These files run inside
+// Photoshop's ExtendScript engine, never in Node, and are not part of the
+// shipped library.
+//
+// Requires src/core/ActionManager.jsxinc to be included first.
+//
+// Every probe writes a plain-text log so a run can be inspected after the
+// fact instead of being read off a dialog.
+
+var PS_DIAG = PS_DIAG || {};
+
+PS_DIAG.VERSION = "0.1.0-diag";
+
+// ----------------------------------------------------------------------
+// Logging
+// ----------------------------------------------------------------------
+
+PS_DIAG._file = null;
+PS_DIAG._path = "";
+
+function _pad2(n) { return n < 10 ? "0" + n : "" + n; }
+
+function _stamp() {
+    var d = new Date();
+    return d.getFullYear() + _pad2(d.getMonth() + 1) + _pad2(d.getDate()) + "-" +
+           _pad2(d.getHours()) + _pad2(d.getMinutes()) + _pad2(d.getSeconds());
+}
+
+// Resolve the project root's logs/ folder relative to the executing script.
+// $.fileName is set to the top-level .jsx being run (01/02/03), which lives
+// in tests/diagnostics/. Two levels up gives the project root.
+PS_DIAG._resolveLogsDir = function () {
+    try {
+        var scriptFile = new File($.fileName);
+        // tests/diagnostics -> tests -> project root -> logs
+        var logsDir = new Folder(scriptFile.parent.parent.parent.fsName + "/logs");
+        if (!logsDir.exists) { logsDir.create(); }
+        if (logsDir.exists) { return logsDir; }
+    } catch (e) { /* fall through */ }
+    // Desktop fallback
+    var desktop = new Folder("~/Desktop");
+    if (desktop.exists) { return desktop; }
+    return new Folder(Folder.temp);
+};
+
+PS_DIAG.open = function (scriptName) {
+    var dir = PS_DIAG._resolveLogsDir();
+    var name = "PSTextAlign-" + scriptName + "-" + _stamp() + ".txt";
+    var file = new File(dir.fsName + "/" + name);
+    file.encoding = "UTF-8";
+    file.open("w");
+    PS_DIAG._file = file;
+    PS_DIAG._path = file.fsName;
+    PS_DIAG.log("PS-TextAlign diagnostics " + PS_DIAG.VERSION);
+    PS_DIAG.log("script: " + scriptName);
+    PS_DIAG.log("photoshop: " + app.version + " / " + (app.name || "?"));
+    PS_DIAG.log("scripting engine: " + $.version);
+    PS_DIAG.log("os: " + $.os);
+    PS_DIAG.log("");
+    return PS_DIAG._path;
+};
+
+PS_DIAG.log = function () {
+    var parts = [];
+    for (var i = 0; i < arguments.length; i++) {
+        var v = arguments[i];
+        parts.push(v === null || typeof v === "undefined" ? String(v) : String(v));
+    }
+    var line = parts.join(" ");
+    try { $.writeln(line); } catch (e) { /* no console attached */ }
+    if (PS_DIAG._file) { PS_DIAG._file.writeln(line); }
+};
+
+PS_DIAG.section = function (title) {
+    PS_DIAG.log("");
+    PS_DIAG.log("=== " + title + " ===");
+};
+
+PS_DIAG.lines = function (lines) {
+    for (var i = 0; i < lines.length; i++) { PS_DIAG.log(lines[i]); }
+};
+
+PS_DIAG.close = function (showAlert) {
+    if (PS_DIAG._file) {
+        PS_DIAG._file.writeln("");
+        PS_DIAG._file.writeln("=== end of log ===");
+        PS_DIAG._file.close();
+    }
+    if (showAlert !== false && PS_DIAG._path) {
+        alert("Diagnostics finished.\n\nLog file:\n" + PS_DIAG._path);
+    }
+    return PS_DIAG._path;
+};
+
+// ----------------------------------------------------------------------
+// Document / selection
+// ----------------------------------------------------------------------
+
+PS_DIAG.requireDocument = function () {
+    if (app.documents.length === 0) {
+        throw new Error("No document is open. Open a PSD and select a text layer.");
+    }
+    return app.activeDocument;
+};
+
+// Flattens the layer tree and returns layers flagged as selected.
+PS_DIAG.selectedLayers = function (doc) {
+    var found = [];
+    function walk(container) {
+        for (var i = 0; i < container.layers.length; i++) {
+            var layer = container.layers[i];
+            if (layer.typename === "LayerSet") {
+                walk(layer);
+            } else if (layer.selected) {
+                found.push(layer);
+            }
+        }
+    }
+    walk(doc);
+    if (found.length === 0 && doc.activeLayer) { found.push(doc.activeLayer); }
+    return found;
+};
+
+PS_DIAG.isTextLayer = function (layer) {
+    try {
+        return layer.kind === LayerKind.TEXT;
+    } catch (e) {
+        return false;
+    }
+};
+
+// ----------------------------------------------------------------------
+// Text descriptor access
+// ----------------------------------------------------------------------
+
+PS_DIAG.layerDesc = function (layer) {
+    return PSTextAlign.AM.getLayerDescriptorById(layer.id);
+};
+
+PS_DIAG.textDesc = function (layer) {
+    var layerDesc = PS_DIAG.layerDesc(layer);
+    return PSTextAlign.AM.getTextDescriptor(layerDesc);
+};
+
+// textKey is an opaque engine blob. Report its size and header rather than
+// pretending to parse it before the format has been confirmed.
+PS_DIAG.textKeySummary = function (textKey) {
+    var lines = [];
+    if (!textKey) {
+        lines.push("textKey: <absent>");
+        return lines;
+    }
+    var s = String(textKey);
+    lines.push("textKey: length=" + s.length);
+    lines.push("textKey header: \"" + s.substring(0, 64) + "\"");
+    lines.push("textKey tail: \"" + s.substring(Math.max(0, s.length - 32)) + "\"");
+    var marks = ["#PSAdobeStringBig", "<photoshop", "EngineData", "TextFrame", "Justification"];
+    for (var i = 0; i < marks.length; i++) {
+        lines.push("textKey contains \"" + marks[i] + "\": " + (s.indexOf(marks[i]) !== -1));
+    }
+    return lines;
+};
+
+// ----------------------------------------------------------------------
+// Snapshot / diff
+// ----------------------------------------------------------------------
+
+// Snapshot the whole layer descriptor as comparable path/value lines.
+PS_DIAG.snapshot = function (layer, label) {
+    var desc = PS_DIAG.layerDesc(layer);
+    return PSTextAlign.AM.dumpDescriptor(desc, label || ("layer:" + layer.id));
+};
+
+PS_DIAG.toMap = function (lines) {
+    var map = {};
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        var at = line.indexOf(" : ");
+        if (at === -1) {
+            map[line] = "";
+        } else {
+            map[line.substring(0, at)] = line.substring(at + 3);
+        }
+    }
+    return map;
+};
+
+// Returns { added: [], removed: [], changed: [] } comparing two line arrays.
+PS_DIAG.diff = function (beforeLines, afterLines) {
+    var a = PS_DIAG.toMap(beforeLines);
+    var b = PS_DIAG.toMap(afterLines);
+    var result = { added: [], removed: [], changed: [] };
+    var key;
+    for (key in a) {
+        if (!a.hasOwnProperty(key)) { continue; }
+        if (!b.hasOwnProperty(key)) {
+            result.removed.push(key + " : " + a[key]);
+        } else if (a[key] !== b[key]) {
+            result.changed.push(key + " : " + a[key] + "  ->  " + b[key]);
+        }
+    }
+    for (key in b) {
+        if (!b.hasOwnProperty(key)) { continue; }
+        if (!a.hasOwnProperty(key)) { result.added.push(key + " : " + b[key]); }
+    }
+    return result;
+};
+
+PS_DIAG.reportDiff = function (diff, options) {
+    var opts = options || {};
+    PS_DIAG.log("changed: " + diff.changed.length +
+                ", added: " + diff.added.length +
+                ", removed: " + diff.removed.length);
+    var limit = opts.limit || 200;
+    var i;
+    for (i = 0; i < diff.changed.length && i < limit; i++) {
+        PS_DIAG.log("  ~ " + diff.changed[i]);
+    }
+    for (i = 0; i < diff.added.length && i < limit; i++) {
+        PS_DIAG.log("  + " + diff.added[i]);
+    }
+    for (i = 0; i < diff.removed.length && i < limit; i++) {
+        PS_DIAG.log("  - " + diff.removed[i]);
+    }
+    if (diff.changed.length + diff.added.length + diff.removed.length > limit) {
+        PS_DIAG.log("  ... diff truncated");
+    }
+};
+
+// ----------------------------------------------------------------------
+// Geometry helpers
+// ----------------------------------------------------------------------
+
+PS_DIAG.point = function (p) {
+    return "[" + p[0] + ", " + p[1] + "]";
+};
+
+PS_DIAG.quad = function (points) {
+    var parts = [];
+    for (var i = 0; i < points.length; i++) { parts.push(PS_DIAG.point(points[i])); }
+    return parts.join(" ");
+};
+
+// Axis-aligned document-space bounds of a layer, as [left, top, right, bottom].
+PS_DIAG.layerBounds = function (layer, includeEffects) {
+    try {
+        var b = includeEffects ? layer.bounds : layer.boundsNoEffects;
+        return [b[0].as("px"), b[1].as("px"), b[2].as("px"), b[3].as("px")];
+    } catch (e) {
+        return null;
+    }
+};
+
+PS_DIAG.formatBounds = function (b) {
+    if (!b) { return "<unavailable>"; }
+    return "[" + b[0].toFixed(3) + ", " + b[1].toFixed(3) + ", " +
+           b[2].toFixed(3) + ", " + b[3].toFixed(3) + "]  w=" +
+           (b[2] - b[0]).toFixed(3) + " h=" + (b[3] - b[1]).toFixed(3);
+};
+
+// DOM text frame geometry. Returns null for non-text layers.
+PS_DIAG.textFrame = function (layer) {
+    if (!PS_DIAG.isTextLayer(layer)) { return null; }
+    var item = layer.textItem;
+    var info = {
+        textType: item.kind,
+        width: null,
+        height: null,
+        position: null
+    };
+    try { info.width = item.width.as("px"); } catch (e1) { info.width = null; }
+    try { info.height = item.height.as("px"); } catch (e2) { info.height = null; }
+    // textItem.position returns [UnitValue_x, UnitValue_y] — the top-left anchor
+    // of the frame in document space. It is NOT four corner points.
+    try {
+        var p = item.position;
+        info.positionX = (p[0] && p[0].as) ? p[0].as("px") : Number(p[0]);
+        info.positionY = (p[1] && p[1].as) ? p[1].as("px") : Number(p[1]);
+    } catch (e3) {
+        info.positionX = null;
+        info.positionY = null;
+    }
+    return info;
+};
+
+// ----------------------------------------------------------------------
+// History guard
+// ----------------------------------------------------------------------
+// Wrap a mutating probe so the document ends up exactly as it started.
+
+PS_DIAG.withUndoGuard = function (label, fn) {
+    var doc = app.activeDocument;
+    var state = doc.activeHistoryState;
+    var result = null;
+    try {
+        result = fn();
+    } catch (e) {
+        PS_DIAG.log("!!! " + label + " threw: " + e + (e.line ? " (line " + e.line + ")" : ""));
+        PS_DIAG.log("!!! restoring history state");
+        try { doc.activeHistoryState = state; } catch (e2) { PS_DIAG.log("!!! restore failed: " + e2); }
+        throw e;
+    }
+    try {
+        doc.activeHistoryState = state;
+        PS_DIAG.log("history restored after: " + label);
+    } catch (e3) {
+        PS_DIAG.log("!!! history restore failed, undo manually: " + e3);
+    }
+    return result;
+};

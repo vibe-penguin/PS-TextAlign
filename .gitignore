@@ -12,3 +12,4 @@ Thumbs.db
 # Photoshop
 *.psb.tmp
 *.autosave
+logs/

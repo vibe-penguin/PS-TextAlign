@@ -10,10 +10,22 @@ behaviour of Illustrator, InDesign and Figma to paragraph text in Photoshop.
 
 ## Status
 
-Early development. The repository currently holds the specification
-([`Prompt.md`](Prompt.md)) and working conventions
-([`CLAUDE.md`](CLAUDE.md)); the feasibility research and proof-of-concept come
-first, and the API and UI are built only on a verified core.
+**Phase 1 — research.** No feature has been verified in Photoshop yet, and
+`tests/TEST_REPORT.md` records every case as `NOT TESTED`.
+
+What exists today:
+
+- [`Prompt.md`](Prompt.md) — the specification
+- [`docs/TECHNICAL_DESIGN.md`](docs/TECHNICAL_DESIGN.md) — candidate routes,
+  coordinates, alignment math, idempotency strategy
+- [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) — expected limits, and the
+  shortcuts this project refuses to take
+- `src/core/ActionManager.jsxinc` — Action Manager helper layer (read-only)
+- `tests/diagnostics/` — three scripts to run inside Photoshop: descriptor
+  dump, geometry metrics, baseline-shift probe
+
+The core API and the UI are built only after the probes show a working,
+non-destructive write path.
 
 ## Planned layout
 
