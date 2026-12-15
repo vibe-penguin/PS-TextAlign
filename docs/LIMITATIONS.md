@@ -131,3 +131,7 @@ changed.
 - Icon fidelity is limited by line drawing: line positions, counts and
   proportions follow the prototype's SVG viewBox coordinates, but anti-aliasing
   and stroke joins are the host's.
+
+- Hover styling is not implemented. Repainting a button from `mouseover` /
+  `mouseout` in this host re-fires the same events under the pointer, which
+  loops and makes the cursor blink. Buttons show the active state only.

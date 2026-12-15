@@ -168,13 +168,10 @@ function makeIconBtn(parent, type, hi, vi, w, h, tip, onClickFn) {
         }
     };
 
-    btn.addEventListener("mouseover", function () {
-        this._hover = true; redraw(this);
-    });
-    btn.addEventListener("mouseout", function () {
-        this._hover = false; redraw(this);
-    });
-
+    // No mouseover/mouseout repaint. In this host, repainting a button under
+    // the pointer re-fires the hover events, which loops forever: the cursor
+    // blinks and every click feels one second late. Hover styling is dropped;
+    // the active state is still drawn on click.
     btn.onClick = onClickFn;
     return btn;
 }
