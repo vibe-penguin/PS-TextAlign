@@ -556,3 +556,31 @@ Decisions taken from these runs:
   Long engine sentences are shortened; the one-time re-wrap notice is one line.
 - A Close button sits at the bottom right because this window has no usable
   title-bar close affordance.
+
+## Live-preview probe runs — 2026-12-15 (probe 24, flicker isolation)
+
+| Probe | Log | Status | Finding |
+| --- | --- | --- | --- |
+| 24 flicker isolate (`150150`) | `logs/PSTextAlign-24-flicker-isolate-20261215-150150.txt` | PASS (ran in PS 25.5.0; answers supplied by the user in the four `confirm()` prompts) | No flicker reported in stages 1–3, all four answers `NO`. |
+| 24 stage 4 (palette) | same log | PASS | `new Window("palette")` succeeded, `show()` returned immediately with `visible=true`, the user saw the palette and it stayed open. A non-modal palette **does** work in this host; probe 23's failure was not reproduced by a minimal palette. |
+
+Measured costs from the same log:
+
+- `app.refresh()` inside the modal dialog: 956 ms on the first call, rising
+  monotonically to 9 614 ms by the 27th call in the same session.
+- The alignment itself (suspendHistory + core): 11 ms warm, 459 ms cold.
+- So ~99 % of the per-click cost is `app.refresh()`, and that cost grows with
+  every click instead of staying flat.
+
+Interpretation: the seconds-long `app.refresh()` blocks Photoshop's main thread;
+Windows then toggles the pointer between arrow and busy while the click is being
+processed, which matches the reported "pointer keeps flickering, UI seems to be
+refreshing". The modal dialog also paints nothing until the handler returns, so
+the whole stall is felt as one lump of latency.
+
+Open question, under test in probe 25: with the UI on a non-modal palette, the
+click handler returns to Photoshop's own event loop, which may repaint the
+document by itself — in that case `app.refresh()` can be dropped entirely.
+
+Status of the flicker and latency items: **NOT TESTED** until probe 25 is run and
+the palette build is verified in Photoshop.
