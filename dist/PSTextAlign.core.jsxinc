@@ -7,10 +7,14 @@
 //   $.evalFile(new File("/path/to/PSTextAlign.core.jsxinc"));
 //
 // After loading, the PSTextAlign namespace exposes:
-//   PSTextAlign.align(doc, layer, horizontal, vertical, options)
-//   PSTextAlign.alignHorizontal(doc, layer, horizontal, options)
-//   PSTextAlign.alignVertical(doc, layer, vertical, options)
-//   PSTextAlign.alignBatch(doc, layers, horizontal, vertical, options)
+//   PSTextAlign.align(doc, layer, horizontal, vertical)
+//   PSTextAlign.alignHorizontal(doc, layer, horizontal)
+//   PSTextAlign.alignVertical(doc, layer, vertical)
+//   PSTextAlign.alignBatch(doc, layers, horizontal, vertical)
+//
+// History is always the caller's responsibility. Wrap calls in
+//   doc.suspendHistory(label, "MyGlobalFn()");
+// where MyGlobalFn is defined at global scope (not inside a closure).
 //
 // See src/PSTextAlign.jsxinc for the full API contract.
 

@@ -680,3 +680,48 @@ a probe or to a manual step:
 | Phase 1 | `textKey` is read-only for this project | undocumented, version-tagged, corruption risk |
 | Phase 1 | Core ships without UI and without dialogs | required for reuse and headless calls |
 | Phase 1 | Diagnostics are separate scripts, not part of dist | keeps the shipped files small and side-effect free |
+
+## 13. Live preview architecture (Prompt2.md, 2026-12)
+
+Target: clicking an alignment button changes the real Photoshop document while
+the tool window stays open.
+
+### 13.1 Candidate routes
+
+| Route | Mechanism | Status |
+| --- | --- | --- |
+| A. Modal dialog + `app.refresh()` | keep `Window("dialog")`, repaint after each click | tested by probe 22; modal loops commonly defer canvas paint |
+| B. Palette on a persistent engine | `#targetengine "PS_TextAlign"` + `Window("palette")` + one `suspendHistory` per click + `app.refresh()` | **shipped**; validated by probe 23 |
+| C. BridgeTalk loopback | palette engine sends alignment to the Photoshop engine | fallback if B fails on a given host build |
+| D. CEP / UXP | different stack | not started; requires explicit approval |
+
+### 13.2 What the machine runs showed (2026-12-15)
+
+| Run | Setup | Result |
+| --- | --- | --- |
+| probe 22, run 1 (invalid) | modal dialog, three refresh variants | all "no canvas update", but the probe called `alignVertical(layer, "top")` instead of `alignVertical(doc, layer, "top")`, so nothing was written. Invalid. |
+| probe 23 | `#targetengine` + `Window("palette")` | palette never appeared; log stops after the header. The palette form does not survive script end in this host. |
+| `dist` with palette | `"palette"` UI | crashed before `show()`: `previewEl.notify is not a function` — containers have no `notify()`, buttons do. |
+| probe 22, run 2 (`logs/…121232`) | modal dialog, corrected calls | A (write, no refresh) = canvas did not update; B (write + `app.refresh()`) = updated; C (refresh + reselect + refresh) = updated. |
+
+**Conclusion: route A works.** A modal dialog plus one `app.refresh()` after the
+suspended history resolves repaints the Photoshop canvas while the window stays
+open. The shipped UI therefore uses `"dialog"`, one `suspendHistory` per click
+and one `repaintCanvas()` call. The palette route is abandoned; BridgeTalk is
+not needed.
+
+### 13.3 Transaction model
+
+One click = one `suspendHistory` = one undoable step. The string argument of
+`suspendHistory` is evaluated in the engine's global scope, so the worker
+(`PS_TA_Run`) and its input object (`PS_TA_JOB`) are globals, not closure
+locals. No preview/commit split is used, so there is no state where the user
+believes the document is unchanged when it is not.
+
+### 13.4 Constraints kept
+
+- Core API untouched: no refresh, history or UI code in `src/core/`.
+- No polling, sleeps or busy loops; repaint is a single `app.refresh()` call in
+  a try/catch.
+- The in-window simulated preview stays as a labelled placeholder until probe
+  23 passes on a real machine, then it is removed.

@@ -435,6 +435,30 @@ change (Baseline Shift 0 pt → 10 pt), same layer, no other change:
 | T25 | Non-text layers and unsupported text types | NOT TESTED | requires core implementation |
 | T26 | Empty text and special characters | NOT TESTED | requires core implementation |
 
+## UI and live-preview cases (`Prompt2.md` §7)
+
+| ID | Test case | Status | Notes |
+| --- | --- | --- | --- |
+| UI01 | UI matches the HTML prototype | NOT TESTED | compare a rendered prototype with a real ScriptUI screenshot |
+| UI02 | Icon geometry and alignment semantics | NOT TESTED | icons draw block position inside a frame, not arrows |
+| UI03 | Active button state | NOT TESTED | blue `#35587e` fill, `#55779c` border |
+| UI04 | Independent rows and nine-grid stay in sync | NOT TESTED | clicking H/V must highlight the matching grid cell |
+| RP01 | Horizontal alignment updates the canvas live | NOT TESTED | probe 23 + dist palette |
+| RP02 | Vertical alignment updates the canvas live | NOT TESTED | probe 23 |
+| RP03 | All nine combined alignments update live | NOT TESTED | dist palette |
+| RP04 | Consecutive switches between modes | NOT TESTED | no window close, no re-run |
+| RP05 | Palette stays open between clicks | NOT TESTED | palette on persistent engine |
+| RP06 | Multiple text layers update live | NOT TESTED | batch path |
+| RP07 | No accumulated offset over repeated clicks | NOT TESTED | V4 covers the core; UI path unverified |
+| RP08 | Undo / Redo correctness | NOT TESTED | one history state per click |
+| RP09 | History state count is reasonable | NOT TESTED | count entries in the History panel |
+| RP10 | Document intact after an abnormal exit | NOT TESTED | close palette with an error pending |
+| RP11 | Original text styles preserved | NOT TESTED | descriptor diff before/after |
+| RP12 | Frame geometry preserved | NOT TESTED | frame anchor/size unchanged |
+| RP13 | No regression in core precision | NOT TESTED | probes 21 V1–V7 re-run through the UI |
+| API01 | Core library has no UI calls | NOT TESTED | static review only |
+| API02 | Third-party JSX can call the core | NOT TESTED | `#include` core in a blank script |
+
 ## Acceptance criteria (`Prompt.md` §13)
 
 | Criterion | Status |
@@ -470,6 +494,65 @@ They do not change any row above.
    move) and names the file in a final dialog.
 3. Record the run status in the table above from the log, not from the source.
 4. Current step: interactive test of `dist/PS-TextAlign.jsx` — open it
-   in Photoshop via File > Scripts > Browse, verify the ScriptUI palette
-   appears, and try each of the nine combined alignment buttons on a
-   paragraph text layer.
+   in Photoshop via File > Scripts > Browse, verify the dialog appears,
+   and try each of the nine combined alignment buttons on a paragraph
+   text layer.
+
+## UI fix — 2026-12-14
+
+Two bugs prevented the dialog from opening:
+
+1. **`"palette"` is non-blocking.** `Window("palette", ...)` + `show()` returns
+   immediately; the IIFE finishes and the window is destroyed before the user can
+   click anything. Fixed: changed to `Window("dialog", ...)` which blocks on
+   `show()`.
+
+2. **`suspendHistory` eval scope.** `doc.suspendHistory(label, "run()")` evals
+   its second argument in global scope. The original `run` function was defined
+   inside a closure and was not reachable from global scope, causing a ReferenceError
+   on every button click. Fixed: moved the worker to a global function
+   `PS_TextAlign_Run()` and a global parameter object `PS_TEXTALIGN_JOB` in
+   `dist/PS-TextAlign.jsx`. The API (`src/PSTextAlign.jsxinc`) now never calls
+   `suspendHistory` — history wrapping is entirely the caller's responsibility.
+
+Status: NOT TESTED (fix not yet run in Photoshop).
+
+## Live-preview probe runs — 2026-12-15
+
+| Probe | Log | Status | Finding |
+| --- | --- | --- | --- |
+| 22 modal refresh, run 1 (`112531`) | `logs/PSTextAlign-22-modal-refresh-probe-20261215-112531.txt` | INVALID | probe called `alignVertical(layer, "top")`; core returned `not a text layer`; no write was performed, so the three "No" answers mean nothing |
+| 22 modal refresh, run 2 (`112625`) | `logs/PSTextAlign-22-modal-refresh-probe-20261215-112625.txt` | INVALID | same bug, same run |
+| 23 palette live, run 1 (`112449`) | `logs/PSTextAlign-23-palette-live-probe-20261215-112449.txt` | FAIL | `#targetengine` palette never appeared; log stops after the header |
+| 23 palette live, run 2 (`112522`) | `logs/PSTextAlign-23-palette-live-probe-20261215-112522.txt` | FAIL | same |
+| `dist/PS-TextAlign.jsx` run | — | FAIL | `previewEl.notify is not a function` — groups have no `notify()` in PS 25.5 ScriptUI |
+
+Fixes applied after these runs:
+
+- Both probes now pass `(doc, layer, value)` to the core; the earlier signature
+  was wrong.
+- Probe 23 logs palette creation and `show()` outcome so the next run
+  distinguishes "never created" from "created then closed".
+- `dist` uses `redraw()` (notify, else hide/show) so containers can repaint, and
+  runs as a modal dialog again because the palette form does not survive script
+  end in this host.
+
+Status of every row above: **NOT TESTED** until the corrected scripts are run.
+
+## Live-preview probe runs — 2026-12-15 (continued)
+
+| Probe | Log | Status | Finding |
+| --- | --- | --- | --- |
+| 22 modal refresh, run 3 (`121232`) | `logs/PSTextAlign-22-modal-refresh-probe-20261215-121232.txt` | PASS | A (write, no refresh) = canvas unchanged; B (write + `app.refresh()`) = canvas updated; C (refresh + reselect) = updated. `app.refresh()` is sufficient in a modal dialog. |
+| `dist/PS-TextAlign.jsx` (dialog + refresh) | user-observed | PASS | Clicking alignment buttons updates the real document while the window stays open. User confirmed live preview works; residual placement error is 1–2 px, accepted. |
+
+Decisions taken from these runs:
+
+- Live preview architecture is **modal dialog + one `app.refresh()` per click**.
+  Palette and BridgeTalk routes are not needed.
+- The in-window simulated preview is removed (Prompt2 §6); the window is
+  compact again.
+- Warnings and errors are shown in a footer message line instead of `alert`.
+  Long engine sentences are shortened; the one-time re-wrap notice is one line.
+- A Close button sits at the bottom right because this window has no usable
+  title-bar close affordance.

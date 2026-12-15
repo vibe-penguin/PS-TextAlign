@@ -116,3 +116,18 @@ One more, specific to what these probes found: **do not suppress the one-time
 re-wrap warning** by running a silent dummy write on first use. The dummy write
 does not cost less than the real one and the user is entitled to know the layout
 changed.
+
+## UI limits (ScriptUI on Photoshop 25.x)
+
+- ScriptUI cannot round window or button corners, and cannot draw dashed
+  borders. The prototype's 17px panel radius and dashed preview border are
+  approximated with straight edges and solid strokes.
+- Hover highlighting uses ScriptUI's `mouseover`/`mouseout` events. Where the
+  host does not deliver them, buttons simply stay in their resting style;
+  active state still works because it is redrawn on click.
+- The palette uses the host's window background where `graphics.backgroundColor`
+  is ignored, so the panel tint may differ slightly from `#1c1c1c` depending on
+  the Photoshop theme.
+- Icon fidelity is limited by line drawing: line positions, counts and
+  proportions follow the prototype's SVG viewBox coordinates, but anti-aliasing
+  and stroke joins are the host's.

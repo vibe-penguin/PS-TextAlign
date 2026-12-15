@@ -59,6 +59,31 @@ so plainly — do not fake it by moving the layer.
   (headless, no UI) and `dist/PS-TextAlign.jsx` (core + ScriptUI). Never
   maintain two copies of the alignment algorithm; generate dist from `src/`.
 
+## UI and live preview (Prompt2.md, 2026-12)
+
+- `PS-TextAlign-Prototype.html` is the binding visual specification. Match its
+  layout, palette, icon geometry, button proportions, active/hover states and
+  interaction logic. Do not redesign it. Compare against a rendered prototype,
+  not against the HTML source alone.
+- Icons must show where the text block sits inside a frame. Direction arrows
+  standing in for icons are not acceptable.
+- Native ScriptUI button appearance is not the design target. Custom-draw with
+  `onDraw` / `ScriptUIGraphics` when the host allows it. `"custom"` element
+  type is not available in Photoshop's embedded ScriptUI — use a `group` with
+  `preferredSize` and `onDraw` instead.
+- Every alignment click must update the real Photoshop document while the
+  window stays open. Simulated in-window previews do not count as live preview.
+- Live refresh architecture: palette window (non-modal) on a persistent engine
+  (`#targetengine "PS_TextAlign"`), one `suspendHistory` per click, then a
+  forced repaint (`app.refresh()` in a try/catch). A modal `"dialog"` defers
+  canvas painting; do not go back to it for interactive work.
+- The in-window simulated "Live Preview" block stays only until real-document
+  live preview passes a machine test; then remove it and compact the window.
+- Live-refresh code belongs in the UI/controller layer. Never add repaint,
+  history or UI concerns to `src/core/`.
+- Do not weaken the core to make the UI work; core V1–V7 and axis/idempotency
+  guarantees must not regress.
+
 ## Coding constraints
 
 - ExtendScript: ES3-compatible JavaScript only. No `let`/`const`, arrow

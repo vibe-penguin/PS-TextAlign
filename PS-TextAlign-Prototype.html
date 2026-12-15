@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PS-TextAlign — UI Prototype</title>
+<style>
+:root{color-scheme:dark;--panel:#1c1c1c;--button:#2e2e2e;--line:#404040;--edge:#484848;--text:#e7e7e7;--muted:#c3c3c3;--active:#35587e;--active-edge:#55779c;--blue:#79a7e0}
+*{box-sizing:border-box}body{margin:0;background:#000;color:var(--text);font-family:Arial,'Segoe UI',sans-serif;font-size:14px;min-height:100vh;display:flex;align-items:flex-start;justify-content:center;padding:4px 0 12px}button{font:inherit;color:inherit;cursor:pointer;display:flex;align-items:center;justify-content:center;border:1px solid var(--edge);border-radius:6px;background:var(--button);padding:0;min-width:0;transition:background .1s,border-color .1s}button:hover{background:#3a3a3a;border-color:#777}button[aria-pressed=true]{background:var(--active);border-color:var(--active-edge)}button:focus-visible{outline:2px solid #a9cbff;outline-offset:2px}button:active{filter:brightness(1.15)}
+.panel{width:min(766px,100%);border:1px solid #3b3b3b;border-radius:17px;background:var(--panel);padding:18px 15px 0;overflow:hidden}.header{height:45px;display:flex;align-items:flex-start;justify-content:space-between;border-bottom:1px solid var(--line);padding:2px 2px 0}.brand{display:flex;gap:9px;align-items:center;font-weight:700}.version{color:var(--muted);padding-top:2px}.body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;padding:20px 0 19px}.label{color:var(--muted);font-size:14px;margin:0 0 9px;font-weight:400}.section+.section{margin-top:9px}.three,.nine{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}.three button{height:38px}.three.vertical button{height:42px}.nine button{aspect-ratio:1.19;min-height:0}.nine svg{width:87%;height:87%;max-width:110px}.three svg{width:24px;height:24px}.frame{stroke:#909090;stroke-width:1.2;fill:none;opacity:.85}.glyph{stroke:#f0f0f0;stroke-linecap:round;stroke-width:2;fill:none}.nine .glyph{stroke-width:3.2}.nine .frame{stroke-width:1.7}.preview-surface{background:#303030;border-radius:7px;padding:21px;aspect-ratio:359/397;position:relative}.preview-box{width:100%;height:100%;background:#242424;border:2px dashed var(--blue);position:relative;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:14px 10px;isolation:isolate}.guide{position:absolute;pointer-events:none;z-index:-1;opacity:.65}.guide.horizontal{left:0;right:0;top:50%;border-top:2px dashed #555}.guide.vertical{top:0;bottom:0;left:50%;border-left:2px dashed #555}.handle{width:9px;height:9px;position:absolute;background:#fff;border:1.5px solid var(--blue);transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px #79a7e0}.preview-text{font-size:20px;line-height:1.42;white-space:nowrap;max-width:100%;position:relative;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}.preview-status{text-align:center;font-weight:700;margin:11px 0 10px;font-size:14px}.preview-note{color:var(--muted);margin:0;line-height:1.3}.footer{border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;color:var(--muted);min-height:62px;padding:0 1px}.footer svg,.brand svg{flex-shrink:0}
+@media(max-width:550px){body{padding:4px}.panel{padding:14px 12px 0}.body{grid-template-columns:1fr;gap:20px}.preview-surface{aspect-ratio:1.1}.nine button{aspect-ratio:1.5}.preview-text{font-size:18px}.footer{min-height:50px}.header{height:39px}.version{font-size:12px}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+</head>
+<body>
+<!-- UI specification: native ScriptUI implementation should reuse the same core API;
+     these HTML controls demonstrate layout and state only, not Photoshop operations.
+     Horizontal/vertical buttons modify one axis; combined buttons modify both. -->
+<main class="panel" aria-label="PS-TextAlign UI prototype">
+<header class="header"><div class="brand"><svg width="17" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3H17M3 3V6M17 3V6M10 3V17M7 17H13"/></svg><span>PS-TextAlign</span></div><span class="version">v1.0 · Prototype</span></header>
+<div class="body">
+<section aria-label="Alignment controls">
+<div class="section"><h2 class="label">Horizontal</h2><div class="three" id="horizontal" role="group" aria-label="Horizontal alignment"></div></div>
+<div class="section"><h2 class="label">Vertical</h2><div class="three vertical" id="vertical" role="group" aria-label="Vertical alignment"></div></div>
+<div class="section"><h2 class="label">Combined Alignment</h2><div class="nine" id="combined" role="group" aria-label="Combined alignment"></div></div>
+</section>
+<section aria-label="Live preview"><h2 class="label">Live Preview</h2><div class="preview-surface"><div class="preview-box" id="preview"><div class="guide horizontal"></div><div class="guide vertical"></div><div class="preview-text" id="previewText">PS-TextAlign<br>Vertical &amp; Horizontal<br>Non-destructive</div></div></div><div class="preview-status" id="status" aria-live="polite">Center / Center</div><p class="preview-note">Text box geometry preserved</p></section>
+</div>
+<footer class="footer"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2 6 10 3 18 6 10 9Z M3 10l7 3 7-3 M3 14l7 3 7-3"/></svg><span>Apply to selected paragraph text layers</span></footer>
+</main>
+<script>
+'use strict';
+// State and visual rendering are separate from the UI construction.
+// In Photoshop ScriptUI, replace the demo update with a call to PSTextAlign:
+// horizontal only -> alignSelected(horizontal, null)
+// vertical only   -> alignSelected(null, vertical)
+// combined        -> alignSelected(horizontal, vertical)
+const H = ['Left','Center','Right'];
+const V = ['Top','Center','Bottom'];
+let state = { h: 1, v: 1 };
+const byId = id => document.getElementById(id);
+const buttons = [];
+function icon(type,h,v){
+  let s='', widths=[28,20,25];
+  if(type==='h'){
+    widths=[15,11,13];
+    widths.forEach((w,i)=>{const x=h===0?4:h===1?12-w/2:20-w;s+=`<path class="glyph" d="M${x} ${7+i*5}h${w}"/>`;});
+    return `<svg viewBox="0 0 24 24" aria-hidden="true">${s}</svg>`;
+  }
+  if(type==='v'){
+    s='<rect class="frame" x="3" y="2" width="18" height="20"/>';
+    [12,12,12].forEach((w,i)=>{s+=`<path class="glyph" style="stroke-width:1.2" d="M6 ${5+v*5+i*2.3}h${w}"/>`;});
+    return `<svg viewBox="0 0 24 24" aria-hidden="true">${s}</svg>`;
+  }
+  s='<rect class="frame" x="4" y="4" width="68" height="52"/>';
+  widths.forEach((w,i)=>{const x=h===0?10:h===1?38-w/2:66-w;s+=`<path class="glyph" d="M${x} ${11+v*15+i*5.8}h${w}"/>`;});
+  return `<svg viewBox="0 0 76 60" aria-hidden="true">${s}</svg>`;
+}
+function addButton(parent,type,h,v,label){
+  const b=document.createElement('button');b.type='button';b.title=label;b.setAttribute('aria-label',label);b.innerHTML=icon(type,h,v);
+  b.addEventListener('click',()=>setAlignment(type==='v'?null:h,type==='h'?null:v));
+  parent.appendChild(b);buttons.push({b,type,h,v});
+}
+function setAlignment(h,v){if(h!==null)state.h=h;if(v!==null)state.v=v;render();}
+function render(){
+  const {h,v}=state;
+  buttons.forEach(({b,type,h:bh,v:bv})=>b.setAttribute('aria-pressed',String(type==='h'?bh===h:type==='v'?bv===v:bh===h&&bv===v)));
+  const p=byId('preview');p.style.alignItems=['flex-start','center','flex-end'][h];p.style.justifyContent=['flex-start','center','flex-end'][v];
+  byId('previewText').style.textAlign=['left','center','right'][h];byId('status').textContent=`${V[v]} / ${H[h]}`;
+}
+H.forEach((label,h)=>addButton(byId('horizontal'),'h',h,0,`Horizontal: ${label}`));
+V.forEach((label,v)=>addButton(byId('vertical'),'v',1,v,`Vertical: ${label}`));
+V.forEach((vl,v)=>H.forEach((hl,h)=>addButton(byId('combined'),'both',h,v,`${vl} / ${hl}`)));
+[[0,0],[50,0],[100,0],[0,100],[50,100],[100,100]].forEach(([x,y])=>{const n=document.createElement('span');n.className='handle';n.style.left=x+'%';n.style.top=y+'%';n.setAttribute('aria-hidden','true');byId('preview').appendChild(n);});
+render();
+</script>
+</body>
+</html>
