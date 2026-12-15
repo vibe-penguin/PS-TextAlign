@@ -59,9 +59,25 @@ try {
     PS_DIAG.log("iterations per operation: " + ITER);
     PS_DIAG.log("");
 
-    // Remember the state so the profile leaves no trace.
-    var origShift = layer.textItem.baselineShift;
-    var origJust = layer.textItem.justification;
+    // Remember the state so the profile leaves no trace. The first run of this
+    // probe died on these two lines with "General Photoshop error ... not
+    // available in this version", so every read is guarded and reported: if a
+    // DOM getter throws for this layer, the core is silently falling back and
+    // that is worth knowing before anything is optimised.
+    var origShift = null, origJust = null;
+    PS_DIAG.section("0 - state to restore");
+    try {
+        origShift = layer.textItem.baselineShift;
+        PS_DIAG.log("  textItem.baselineShift = " + origShift);
+    } catch (eS0) {
+        PS_DIAG.log("  textItem.baselineShift THREW: " + eS0);
+    }
+    try {
+        origJust = layer.textItem.justification;
+        PS_DIAG.log("  textItem.justification = " + origJust);
+    } catch (eJ0) {
+        PS_DIAG.log("  textItem.justification THREW: " + eJ0);
+    }
 
     // ---------------------------------------------------------------
     PS_DIAG.section("A - single property reads (what measureLayer calls)");
@@ -144,9 +160,14 @@ try {
     for (var li = 0; li < lines.length; li++) { PS_DIAG.log("    " + lines[li]); }
 
     // ---------------------------------------------------------------
-    // Restore.
-    try { layer.textItem.baselineShift = origShift; } catch (eR1) {}
-    try { layer.textItem.justification = origJust; } catch (eR2) {}
+    // Restore. Skip anything that could not be read in the first place,
+    // otherwise the probe would write a null back into the layer.
+    if (origShift !== null) {
+        try { layer.textItem.baselineShift = origShift; } catch (eR1) {}
+    }
+    if (origJust !== null) {
+        try { layer.textItem.justification = origJust; } catch (eR2) {}
+    }
     PS_DIAG.log("");
     PS_DIAG.log("original values restored");
 
