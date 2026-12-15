@@ -601,5 +601,9 @@ layer away and back (~200 ms, flat) and falls back to `app.refresh()` only when
 the document has no second layer. Layer selection is not an undoable step, so
 the one-suspendHistory-per-click rule is unaffected.
 
-Status: implementation **NOT TESTED** until the updated `dist` is run in
-Photoshop by hand.
+Status: **PASS** — ran in Photoshop 25.5.0 by hand on 2026-12-15 with a
+paragraph text layer selected. The user confirmed the result after clicking
+through the UI repeatedly: the per-click lag no longer grows and the pointer
+flicker is gone. Evidence is the user's observation of the running `dist`
+(no log file; the probe logs above cover the measurements this change is based
+on).
