@@ -88,8 +88,8 @@ function applyAlign(horizontal, vertical) {
     PS_TA_N_JOB.results    = null;
 
     var label = "PS-TextAlign" +
-                (horizontal ? " · " + horizontal : "") +
-                (vertical   ? " · " + vertical   : "");
+                (horizontal ? " - " + horizontal : "") +
+                (vertical   ? " - " + vertical   : "");
     try {
         t.doc.suspendHistory(label, "PS_TA_N_Run()");
     } catch (e) {

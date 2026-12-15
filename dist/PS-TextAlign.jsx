@@ -254,9 +254,11 @@ function applyAlign(horizontal, vertical) {
     PS_TA_JOB.vertical   = vertical;
     PS_TA_JOB.results    = null;
 
+    // ASCII only: ExtendScript reads this file in the system codepage, so a
+    // multi-byte separator would turn into a box in the history panel.
     var label = "PS-TextAlign" +
-                (horizontal ? " · " + horizontal : "") +
-                (vertical   ? " · " + vertical   : "");
+                (horizontal ? " - " + horizontal : "") +
+                (vertical   ? " - " + vertical   : "");
     try {
         t.doc.suspendHistory(label, "PS_TA_Run()");
     } catch (e) {
