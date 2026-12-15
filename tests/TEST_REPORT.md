@@ -584,3 +584,22 @@ document by itself — in that case `app.refresh()` can be dropped entirely.
 
 Status of the flicker and latency items: **NOT TESTED** until probe 25 is run and
 the palette build is verified in Photoshop.
+
+## Live-preview probe runs — 2026-12-15 (probes 25/26, cheaper repaint)
+
+| Probe | Log | Status | Finding |
+| --- | --- | --- | --- |
+| 25 palette, no `app.refresh()` | no log written (window destroyed before Finish) | FAIL | The palette from probe 24 stage 4 does not survive script end: it flashes and closes as soon as the file finishes. Probe 24's palette only stayed because a `confirm()` was still blocking the script. A non-modal UI is therefore not viable in this host. |
+| 26 repaint nudge (`153545`) | `logs/PSTextAlign-26-repaint-nudge-20261215-153545.txt` | PASS | Stage 1 `dlg.update()` 1–3 ms → canvas **NO**; stage 2 `activeLayer = activeLayer` 0–1 ms → **NO**; stage 3 switch layer away and back 197–211 ms → **YES**; stage 4 `hide()`/`show()` illegal on a dialog → **NO**. Same-session `app.refresh()` baseline: 1 168 ms. |
+
+Also measured in probe 26: a click that actually moves text costs ~450 ms of
+alignment work each time (probe 24 stage 3 showed 11 ms for a repeat click that
+changed nothing — that was a no-op, not the steady-state cost).
+
+Decision: `repaintCanvas()` in `dist/PS-TextAlign.jsx` now switches the active
+layer away and back (~200 ms, flat) and falls back to `app.refresh()` only when
+the document has no second layer. Layer selection is not an undoable step, so
+the one-suspendHistory-per-click rule is unaffected.
+
+Status: implementation **NOT TESTED** until the updated `dist` is run in
+Photoshop by hand.

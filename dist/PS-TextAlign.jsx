@@ -216,7 +216,30 @@ function getTargetLayers() {
 }
 
 // Force the document canvas to repaint after an Action Manager write.
-function repaintCanvas() {
+//
+// app.refresh() is the obvious way and it is what probe 22 validated, but
+// probe 24 measured it at 956 ms on the first call, climbing to 9 614 ms by
+// the 27th call in the same modal session. That growth is the lag, and the
+// multi-second block behind it is what makes the pointer flicker.
+//
+// Probe 26 stage 3 found a far cheaper trigger: make Photoshop change the
+// active layer and immediately put it back. That repaints the document in
+// ~200 ms and stays flat across many clicks. Layer selection is not an
+// undoable step, so the history is unaffected. app.refresh() remains as the
+// fallback for a document where no second layer exists.
+function repaintCanvas(doc, keepLayer) {
+    try {
+        var other = null;
+        var list = doc.layers;
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] !== keepLayer) { other = list[i]; break; }
+        }
+        if (other) {
+            doc.activeLayer = other;
+            doc.activeLayer = keepLayer;
+            return;
+        }
+    } catch (eSel) { /* fall through to the full refresh */ }
     try { app.refresh(); } catch (e) { /* older hosts */ }
 }
 
@@ -280,8 +303,8 @@ function applyAlign(horizontal, vertical) {
         }
     }
     // Only repaint the canvas when something actually moved; a no-op click
-    // should not cost a full document refresh.
-    if (anyChanged) { repaintCanvas(); }
+    // should not cost a repaint at all.
+    if (anyChanged) { repaintCanvas(t.doc, t.layers[0]); }
 
     if (errors.length)        { setMessage("Error: " + shortMessage(errors[0])); }
     else if (warnings.length) { setMessage(shortMessage(warnings[0])); }
