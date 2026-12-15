@@ -607,3 +607,22 @@ through the UI repeatedly: the per-click lag no longer grows and the pointer
 flicker is gone. Evidence is the user's observation of the running `dist`
 (no log file; the probe logs above cover the measurements this change is based
 on).
+
+## Core cost probe runs — 2026-12-15 (probes 27–31)
+
+All five ran in Photoshop 25.5.0 / engine 4.5.12 on a 72 ppi document with one
+paragraph text layer.
+
+| Probe | Log | Status | Finding |
+| --- | --- | --- | --- |
+| 27 core cost profile, run 1 (`172515`) | `logs/PSTextAlign-27-core-cost-profile-20261215-172515.txt` | INVALID | died before section A on the two unguarded `textItem` reads used to save state; no numbers produced |
+| 27 core cost profile, run 2 (`172825`) | `logs/PSTextAlign-27-core-cost-profile-20261215-172825.txt` | PASS | `measureLayer` 5.5 ms, full layer descriptor 0.9 ms, `boundsNoEffects` 0.1 ms; `textItem.baselineShift =` same value **289 ms**; `alignVertical` alternating ~300 ms per call. Also: `textItem.justification` throws on read. |
+| 28 write path profile (`173311`) | `logs/PSTextAlign-28-write-path-profile-20261215-173311.txt` | PASS (with a probe defect) | same-value write 261.5 ms; two writes 525 ms (no coalescing); justification write 131.8 ms; read+write 270 ms. The descriptor-read section threw because the probe used `charID()` on the string ID `paragraphStyleRange`; that section's result is INVALID, the write numbers are not. |
+| 29 justification read (`175423`) | `logs/PSTextAlign-29-justification-read-20261215-175423.txt` | PASS (negative result) | `paragraphStyle` in this host carries only `styleSheetHasParent`, `directionType`, `burasagari`, `textEveryLineComposer`, `textComposerEngine` — **no justification**, and the descriptor does not follow a write. A descriptor-based read is not available. |
+| 30 justification candidates (`180145`) | `logs/PSTextAlign-30-justification-candidates-20261215-180145.txt` | PASS (with a probe defect) | Candidate 1, `textItem.justification`, **worked (2 ms) after the layer had been written to** — it throws only while the style is inherited. Candidate 2 is INVALID: the probe called the global `charID()`, which does not exist (`charIDToTypeID` does). Candidate 3 confirms `textStyle` carries `baselineShift` and `size`, but writes are the cost, not reads. |
+| 31 repeat click cost (`180716`) | `logs/PSTextAlign-31-repeat-click-cost-20261215-180716.txt` | PASS | same-target vertical click 8 ms `changed=false`; vertical real change 286–310 ms; horizontal first change 152 ms then 10–13 ms `changed=false`; `align()` with both axes changing 427–455 ms. Confirms the epsilon gates work and that a repeat horizontal click stops writing once the getter becomes readable. |
+
+Decision recorded in `docs/TECHNICAL_DESIGN.md` §14: the read path is already
+optimal (5.5 ms), the write path is the host's paragraph re-layout cost
+(~290 ms vertical, ~150 ms horizontal), and the core was deliberately left
+unchanged. `docs/LIMITATIONS.md` carries both measured facts.
