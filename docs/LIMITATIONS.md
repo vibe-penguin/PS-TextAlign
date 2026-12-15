@@ -135,3 +135,35 @@ changed.
 - Hover styling is not implemented. Repainting a button from `mouseover` /
   `mouseout` in this host re-fires the same events under the pointer, which
   loops and makes the cursor blink. Buttons show the active state only.
+
+## Text writes cost what Photoshop charges *(measured, probes 27–31)*
+
+- One `textItem.baselineShift` write on a paragraph text layer costs ~260–290 ms
+  on PS 25.5.0 (72 ppi, one layer). Writing the value it already holds costs the
+  same. Two writes are exactly twice as expensive.
+- One `textItem.justification` write costs ~150 ms.
+- Reads are not the problem: a whole `measureLayer` costs 5.5 ms and a full
+  layer descriptor 0.9 ms.
+- A click that changes nothing is free (~8–13 ms), because the epsilon gates
+  skip the write.
+
+Nothing in this project can make a *changing* alignment cheaper than that; it is
+the paragraph re-layout the host performs. The UI keeps the button highlight
+ahead of the write, so the click feels immediate and the text lands ~300 ms
+later.
+
+## `textItem.justification` throws while the style is inherited *(measured)*
+
+On a layer that has never been aligned, reading `textItem.justification` raises
+`This functionality may not be available in this version of Photoshop`: the
+paragraph style inherits from a parent style sheet and carries no local
+justification key. The descriptor has no accessible copy either — the local
+`paragraphStyle` holds only `styleSheetHasParent`, `directionType`,
+`burasagari`, `textEveryLineComposer` and `textComposerEngine`.
+
+After the first write the getter works and returns the value. Consequences:
+
+- `Style.readJustification` returns `null` for a never-aligned layer, so the
+  first horizontal click always writes. This is deliberate; the `try/catch` that
+  produces it must not be "cleaned up" into an unconditional read.
+- Any future code must not treat a `null` justification as an error.

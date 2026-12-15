@@ -690,9 +690,9 @@ the tool window stays open.
 
 | Route | Mechanism | Status |
 | --- | --- | --- |
-| A. Modal dialog + `app.refresh()` | keep `Window("dialog")`, repaint after each click | tested by probe 22; modal loops commonly defer canvas paint |
-| B. Palette on a persistent engine | `#targetengine "PS_TextAlign"` + `Window("palette")` + one `suspendHistory` per click + `app.refresh()` | **shipped**; validated by probe 23 |
-| C. BridgeTalk loopback | palette engine sends alignment to the Photoshop engine | fallback if B fails on a given host build |
+| A. Modal dialog + one repaint per click | keep `Window("dialog")`, nudge the canvas after each click | **shipped**; probes 22 and 26 |
+| B. Palette on a persistent engine | `#targetengine "PS_TextAlign"` + `Window("palette")` + one `suspendHistory` per click | **rejected**: the window is destroyed as soon as the script file ends (probes 23, 25) |
+| C. BridgeTalk loopback | palette engine sends alignment to the Photoshop engine | not needed; B fails for a reason BridgeTalk does not fix |
 | D. CEP / UXP | different stack | not started; requires explicit approval |
 
 ### 13.2 What the machine runs showed (2026-12-15)
@@ -703,12 +703,17 @@ the tool window stays open.
 | probe 23 | `#targetengine` + `Window("palette")` | palette never appeared; log stops after the header. The palette form does not survive script end in this host. |
 | `dist` with palette | `"palette"` UI | crashed before `show()`: `previewEl.notify is not a function` — containers have no `notify()`, buttons do. |
 | probe 22, run 2 (`logs/…121232`) | modal dialog, corrected calls | A (write, no refresh) = canvas did not update; B (write + `app.refresh()`) = updated; C (refresh + reselect + refresh) = updated. |
+| probe 24 (`logs/…150150`) | modal dialog, four stages | a bare dialog, `app.refresh()` and the full click path all reported **no** pointer flicker; the palette stage appeared and stayed — but only because a `confirm()` was still blocking the script. `app.refresh()` measured 956 ms rising monotonically to 9 614 ms by its 27th call in one session. |
+| probe 25 | palette, no `app.refresh()` | the palette flashed and closed: the window is destroyed when the script file finishes executing. A non-modal UI is not available in this host. |
+| probe 26 (`logs/…153545`) | modal dialog, repaint candidates | `dlg.update()` 1–3 ms → no canvas update; `activeLayer = activeLayer` 0–1 ms → none; **switching the active layer away and back 197–211 ms → canvas updates, flat across clicks**; `dialog.hide()/show()` is illegal; `app.refresh()` baseline 1 168 ms. |
 
-**Conclusion: route A works.** A modal dialog plus one `app.refresh()` after the
-suspended history resolves repaints the Photoshop canvas while the window stays
-open. The shipped UI therefore uses `"dialog"`, one `suspendHistory` per click
-and one `repaintCanvas()` call. The palette route is abandoned; BridgeTalk is
-not needed.
+**Conclusion: route A works, but the repaint has to be the cheap one.** The
+shipped UI uses `"dialog"`, one `suspendHistory` per click, and `repaintCanvas()`
+implemented as a layer reselection switch (~200 ms, flat) rather than
+`app.refresh()` (1 s and growing, which is the stall Windows turns into a
+flickering pointer). `app.refresh()` survives only as the fallback for a
+document with a single layer. The palette route is closed; BridgeTalk is not
+needed.
 
 ### 13.3 Transaction model
 
@@ -721,7 +726,71 @@ believes the document is unchanged when it is not.
 ### 13.4 Constraints kept
 
 - Core API untouched: no refresh, history or UI code in `src/core/`.
-- No polling, sleeps or busy loops; repaint is a single `app.refresh()` call in
-  a try/catch.
-- The in-window simulated preview stays as a labelled placeholder until probe
-  23 passes on a real machine, then it is removed.
+- No polling, sleeps or busy loops; repaint is a single `repaintCanvas()` call
+  in a try/catch.
+- The in-window simulated preview was removed once real-document live preview
+  was verified in Photoshop; the window is compact.
+
+## 14. Core per-click cost (probes 27–31, 2026-12-15)
+
+The core was profiled on PS 25.5.0, scripting engine 4.5.12, a 72 ppi document
+with one paragraph text layer. The question was whether the Action Manager
+layer inside `src/core/` is leaving time on the table. It is not.
+
+### 14.1 The measurements
+
+| Operation | Cost |
+| --- | --- |
+| `textItem.position` / `.width` / `.height` | 1.4 / 2.1 / 2.2 ms |
+| `textItem.baselineShift` (read) | 1.4 ms |
+| `layer.boundsNoEffects` | 0.1 ms |
+| full layer descriptor (`executeActionGet`) | 0.9 ms |
+| `Geometry.measureLayer` (all of the above) | 5.5 ms |
+| `alignVertical`, target already satisfied | 8 ms |
+| `alignHorizontal`, target already satisfied | 10–13 ms |
+| **`alignVertical`, real change** | **286–310 ms** |
+| **`alignHorizontal`, first real change** | **152 ms** |
+| `align()` with both axes changing | 427–455 ms |
+| `textItem.baselineShift =` same value, on a duplicate | 261 ms |
+| two writes back to back | 525 ms (2 × 262, no coalescing) |
+| `textItem.justification =` on a duplicate | 132 ms |
+
+### 14.2 Conclusion
+
+Reads cost single-digit milliseconds in total, so collapsing the descriptor
+round-trips (one `executeActionGet` instead of five DOM getters) would save
+about 5 ms out of 300. Writing is the entire cost, it is paid per property, two
+writes are never cheaper than one, and the value does not matter: writing the
+current value costs the same as writing a new one.
+
+That makes ~290 ms the floor Photoshop charges for re-laying out a paragraph
+text layer, not a property of this codebase. No Action Manager rewrite of the
+core is justified, and none was made.
+
+### 14.3 Consequences kept in place
+
+- The epsilon gate in `Align.alignVertical` (0.6 pt ≈ 0.5 px) is what makes a
+  repeat click cost 8 ms instead of 290 ms. It must stay.
+- The optional corrective second write in `Align.alignVertical` runs only when
+  the residual exceeds 1 px *and* the shift is off by more than 0.05 pt. Given
+  14.1 it must never become unconditional.
+- `Align.alignHorizontal` pays one write the first time a layer is aligned
+  horizontally and nothing afterwards, because `textItem.justification` becomes
+  readable once the property has been written (14.4).
+- One theoretical lever remains: setting justification and baseline shift in a
+  single text write would save ~150 ms on a combined click. It requires
+  round-tripping the whole `Txt` descriptor, whose `textKey` is an opaque engine
+  blob; the risk to text content and to the idempotency guarantees is not worth
+  150 ms, so it was not attempted.
+
+### 14.4 Host quirk: the justification getter
+
+`textItem.justification` throws `This functionality may not be available in
+this version of Photoshop` while the layer's paragraph style is still inherited
+(`paragraphStyle.styleSheetHasParent === true`, and the local `paragraphStyle`
+carries no justification key at all). After the first write the getter returns
+the value normally.
+
+`Style.readJustification` therefore returns `null` on a never-aligned layer,
+which makes the first horizontal click always write. That is correct behaviour,
+not a bug, and the `try/catch` that produces it is load-bearing.
