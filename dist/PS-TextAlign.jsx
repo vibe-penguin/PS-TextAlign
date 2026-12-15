@@ -263,12 +263,11 @@ function applyAlign(horizontal, vertical) {
         setMessage("Error: " + shortMessage(String(e)));
         return false;
     }
-    repaintCanvas();
-
     var results = PS_TA_JOB.results || [];
-    var warnings = [], errors = [];
+    var warnings = [], errors = [], anyChanged = false;
     for (var i = 0; i < results.length; i++) {
         var r = results[i];
+        if (r.changed) { anyChanged = true; }
         if (!r.success && r.error) { errors.push("Layer " + r.layerId + ": " + r.error); }
         for (var w = 0; w < r.warnings.length; w++) {
             var wt = r.warnings[w], dup = false;
@@ -278,6 +277,10 @@ function applyAlign(horizontal, vertical) {
             if (!dup) { warnings.push(wt); }
         }
     }
+    // Only repaint the canvas when something actually moved; a no-op click
+    // should not cost a full document refresh.
+    if (anyChanged) { repaintCanvas(); }
+
     if (errors.length)        { setMessage("Error: " + shortMessage(errors[0])); }
     else if (warnings.length) { setMessage(shortMessage(warnings[0])); }
     else                      { setMessage(DEFAULT_MSG); }
@@ -312,10 +315,9 @@ dlg.alignChildren = ["fill", "top"];
 dlg.margins = 15;
 dlg.spacing = 0;
 
-try {
-    dlg.graphics.backgroundColor = dlg.graphics.newBrush(
-        dlg.graphics.BrushType.SOLID_COLOR, [0.110, 0.110, 0.110, 1]);
-} catch (eBg) { /* host keeps theme background */ }
+// The window background is left to the host theme. Overriding it with
+// graphics.backgroundColor made the dialog repaint continuously in this
+// host — the pointer kept flickering between arrow and busy.
 
 // Header: icon + title + version
 var header = dlg.add("group");
