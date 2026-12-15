@@ -289,23 +289,46 @@ function applyAlign(horizontal, vertical) {
     return !errors.length;
 }
 
-// Highlight first, then do the alignment work. The alignment itself costs a
-// few hundred ms (Action Manager + geometry reads); repainting the buttons
-// before that keeps the UI from feeling laggy.
+// Highlight first, then do the alignment work. ScriptUI does not paint between
+// a click handler and the end of the script's turn, so changing the highlight
+// is not enough on its own: the window has to be flushed before the alignment
+// work starts, or the highlight only appears once the work has finished (that
+// is the 1-2 s the user perceives). update() can pump pending events, so a
+// click arriving during the flush re-enters this handler; `busy` drops it.
+var busy = false;
+function forcePaint() {
+    if (!dlg) { return; }
+    try { dlg.update(); } catch (e) {
+        try { dlg.layout.layout(true); } catch (e2) { /* nothing else to try */ }
+    }
+}
+
 function onHClick(hi) {
+    if (busy) { return; }
+    busy = true;
     state.h = hi;
     syncActive();
+    forcePaint();
     applyAlign(H_VALS[hi], null);
+    busy = false;
 }
 function onVClick(vi) {
+    if (busy) { return; }
+    busy = true;
     state.v = vi;
     syncActive();
+    forcePaint();
     applyAlign(null, V_VALS[vi]);
+    busy = false;
 }
 function onCClick(hi, vi) {
+    if (busy) { return; }
+    busy = true;
     state.h = hi; state.v = vi;
     syncActive();
+    forcePaint();
     applyAlign(H_VALS[hi], V_VALS[vi]);
+    busy = false;
 }
 
 // ── Layout ──────────────────────────────────────────────────────────────────

@@ -125,11 +125,39 @@ function refreshStatus() {
     }
 }
 
-function onHClick(hi) { state.h = hi; refreshStatus(); applyAlign(H_VALS[hi], null); }
-function onVClick(vi) { state.v = vi; refreshStatus(); applyAlign(null, V_VALS[vi]); }
+// ScriptUI does not paint between a click handler and the end of the script's
+// turn, so a highlight changed inside the handler stays invisible until the
+// alignment work finishes. Flushing the window first is what makes the click
+// feel immediate. update() may pump pending events, so a click arriving during
+// the flush re-enters this handler; `busy` drops it.
+var busy = false;
+function forcePaint() {
+    if (!dlg) { return; }
+    try { dlg.update(); } catch (e) {
+        try { dlg.layout.layout(true); } catch (e2) { /* nothing else to try */ }
+    }
+}
+
+function onHClick(hi) {
+    if (busy) { return; }
+    busy = true;
+    state.h = hi; refreshStatus(); forcePaint();
+    applyAlign(H_VALS[hi], null);
+    busy = false;
+}
+function onVClick(vi) {
+    if (busy) { return; }
+    busy = true;
+    state.v = vi; refreshStatus(); forcePaint();
+    applyAlign(null, V_VALS[vi]);
+    busy = false;
+}
 function onCClick(hi, vi) {
-    state.h = hi; state.v = vi; refreshStatus();
+    if (busy) { return; }
+    busy = true;
+    state.h = hi; state.v = vi; refreshStatus(); forcePaint();
     applyAlign(H_VALS[hi], V_VALS[vi]);
+    busy = false;
 }
 
 function nativeBtn(parent, label, w, h, tip, onClickFn) {
